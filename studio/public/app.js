@@ -92,7 +92,7 @@ function formatDuration(seconds) {
 
 // ── 标签页 ───────────────────────────────────────────
 function activateTab(name) {
-  const target = ['dashboard', 'personas', 'settings'].includes(name) ? name : 'dashboard';
+  const target = ['dashboard', 'personas', 'kb', 'settings'].includes(name) ? name : 'dashboard';
   $$('.tab').forEach((item) => item.classList.toggle('active', item.dataset.tab === target));
   $$('.view').forEach((view) => view.classList.toggle('active', view.id === `tab-${target}`));
 }
@@ -101,11 +101,24 @@ $$('.tab').forEach((tab) => {
   tab.addEventListener('click', () => {
     activateTab(tab.dataset.tab);
     history.replaceState(null, '', `#${tab.dataset.tab}`);
+    if (tab.dataset.tab === 'kb') loadKnowledge();
+    if (tab.dataset.tab === 'settings') {
+      loadVoices();
+      loadStickers();
+    }
   });
 });
 
 // 支持 /#personas 这种直接打开某个页签
 activateTab((location.hash || '').replace('#', ''));
+queueMicrotask(() => {
+  const target = (location.hash || '').replace('#', '');
+  if (target === 'kb') loadKnowledge();
+  if (target === 'settings') {
+    loadVoices();
+    loadStickers();
+  }
+});
 
 // ── chips 输入 ───────────────────────────────────────
 function setupChips(root) {
@@ -566,6 +579,7 @@ function fillSettings() {
   $('vision-badge').className = `badge ${hasVisionKey ? 'ok' : ''}`;
   $('s-vision-key-hint').textContent = hasVisionKey ? '已保存，留空不修改' : '还没配置';
   $('s-readTextFiles').checked = settings.media?.readTextFiles !== false;
+  $('s-readGroupImages').checked = vision.readGroupImages !== false;
 
   const imagegen = settings.imagegen ?? {};
   $('s-imageEnabled').checked = imagegen.enabled !== false;
@@ -578,13 +592,91 @@ function fillSettings() {
   $('image-badge').className = `badge ${hasImageKey ? 'ok' : ''}`;
   $('s-image-key-hint').textContent = hasImageKey ? '已保存，留空不修改' : '还没配置';
 
+  const web = settings.web ?? {};
+  $('s-webEnabled').checked = web.enabled === true;
+  $('s-webAuto').checked = web.auto !== false;
+  $('s-webProvider').value = web.provider || 'bing';
+  $('s-webBaseUrl').value = web.baseUrl ?? '';
+  $('s-webApiKey').value = '';
+  const hasWebKey = Boolean(web.hasKey ?? web.apiKey);
+  $('s-web-key-hint').textContent =
+    (web.provider || 'bing') === 'bing' ? 'Bing 不需要' : hasWebKey ? '已保存，留空不修改' : '还没配置';
+  $('web-badge').textContent = web.enabled ? '已启用' : '未启用';
+  $('web-badge').className = `badge ${web.enabled ? 'ok' : ''}`;
+  $('s-web-test-result').textContent = '用「今天 新闻」真搜一次';
+  $('s-web-test-result').className = 'muted small';
+
+  $('s-voiceEnabled').checked = settings.voice?.enabled !== false;
+  $('s-stickerEnabled').checked = settings.stickers?.enabled !== false;
+  $('s-stickerAutoCollect').checked = settings.stickers?.autoCollect !== false;
+
   const credentials = state.data.credentials;
   $('s-appId').value = credentials.appId ?? '';
   $('s-appSecret').value = '';
   $('cred-badge').textContent = credentials.hasSecret ? '已配置' : '未配置';
   $('cred-badge').className = `badge ${credentials.hasSecret ? 'ok' : ''}`;
   $('s-secret-hint').textContent = credentials.hasSecret ? '已保存，留空表示不修改' : '还没填';
+  renderExtraAccounts(credentials.accounts ?? []);
 }
+
+function addAccountRow(account = {}) {
+  const list = $('account-list');
+  if (list.children.length >= 2) {
+    toast('最多再添加 2 个机器人（总共 3 个）', 'error');
+    return;
+  }
+  const row = document.createElement('div');
+  row.className = 'account-row';
+
+  const name = document.createElement('input');
+  name.className = 'input';
+  name.placeholder = '备注名（可选）';
+  name.value = account.name || '';
+  name.dataset.field = 'name';
+
+  const appId = document.createElement('input');
+  appId.className = 'input';
+  appId.placeholder = 'AppID';
+  appId.value = account.appId || '';
+  appId.dataset.field = 'appId';
+
+  const secret = document.createElement('input');
+  secret.className = 'input';
+  secret.type = 'password';
+  secret.placeholder = account.hasSecret ? '已保存，留空不修改' : 'AppSecret';
+  secret.dataset.field = 'appSecret';
+
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn small ghost';
+  remove.textContent = '移除';
+  remove.addEventListener('click', () => {
+    settingsDirty = true;
+    row.remove();
+  });
+
+  row.append(name, appId, secret, remove);
+  list.appendChild(row);
+}
+
+function renderExtraAccounts(accounts = []) {
+  const list = $('account-list');
+  list.innerHTML = '';
+  accounts.slice(0, 2).forEach((account) => addAccountRow(account));
+}
+
+function collectAccounts() {
+  return [...$('account-list').children].map((row) => ({
+    name: row.querySelector('[data-field="name"]').value.trim(),
+    appId: row.querySelector('[data-field="appId"]').value.trim(),
+    appSecret: row.querySelector('[data-field="appSecret"]').value.trim(),
+  }));
+}
+
+$('btn-add-account').addEventListener('click', () => {
+  settingsDirty = true;
+  addAccountRow();
+});
 
 $('s-randomChance').addEventListener('input', (event) => {
   $('s-random-label').textContent = `${Math.round(Number(event.target.value) * 100)}%`;
@@ -626,6 +718,7 @@ $('btn-test-vision').addEventListener('click', async () => {
 function readSettings() {
   const visionKey = $('s-visionApiKey').value.trim();
   const imageKey = $('s-imageApiKey').value.trim();
+  const webKey = $('s-webApiKey').value.trim();
   return {
     personaId: $('s-personaId').value,
     trigger: {
@@ -650,6 +743,7 @@ function readSettings() {
       enabled: $('s-visionEnabled').checked,
       baseUrl: $('s-visionBaseUrl').value.trim(),
       model: $('s-visionModel').value.trim(),
+      readGroupImages: $('s-readGroupImages').checked,
       ...(visionKey ? { apiKey: visionKey } : {}),
     },
     media: {
@@ -662,6 +756,20 @@ function readSettings() {
       size: $('s-imageSize').value.trim(),
       ...(imageKey ? { apiKey: imageKey } : {}),
     },
+    web: {
+      enabled: $('s-webEnabled').checked,
+      auto: $('s-webAuto').checked,
+      provider: $('s-webProvider').value,
+      baseUrl: $('s-webBaseUrl').value.trim(),
+      ...(webKey ? { apiKey: webKey } : {}),
+    },
+    voice: {
+      enabled: $('s-voiceEnabled').checked,
+    },
+    stickers: {
+      enabled: $('s-stickerEnabled').checked,
+      autoCollect: $('s-stickerAutoCollect').checked,
+    },
   };
 }
 
@@ -671,6 +779,8 @@ async function saveSettings(restart) {
     settingsDirty = false;
     await refreshState();
     fillSettings();
+    await loadVoices();
+    await loadStickers();
     toast(result.restarted ? '已保存并重启机器人' : '设置已保存');
   } catch (error) {
     toast(error.message, 'error');
@@ -679,6 +789,51 @@ async function saveSettings(restart) {
 
 $('btn-save-settings').addEventListener('click', () => saveSettings(false));
 $('btn-save-restart').addEventListener('click', () => saveSettings(true));
+
+$('btn-test-web').addEventListener('click', async () => {
+  const button = $('btn-test-web');
+  const label = button.textContent;
+  const resultBox = $('s-web-test-result');
+  button.disabled = true;
+  button.textContent = '搜索中…';
+  resultBox.textContent = '正在请求搜索服务…';
+  resultBox.className = 'muted small';
+  try {
+    const key = $('s-webApiKey').value.trim();
+    const result = await api('/api/web/test', {
+      method: 'POST',
+      body: {
+        provider: $('s-webProvider').value,
+        baseUrl: $('s-webBaseUrl').value.trim(),
+        ...(key ? { apiKey: key } : {}),
+      },
+    });
+    if (result.valid) {
+      resultBox.textContent = `✓ ${result.message}${result.results?.[0]?.title ? `：${result.results[0].title}` : ''}`;
+      resultBox.className = 'small ok-text';
+      $('web-badge').textContent = '连通正常';
+      $('web-badge').className = 'badge ok';
+    } else {
+      resultBox.textContent = `✗ ${result.message}`;
+      resultBox.className = 'small error-text';
+      $('web-badge').textContent = '测试失败';
+      $('web-badge').className = 'badge';
+    }
+  } catch (error) {
+    resultBox.textContent = `✗ ${error.message}`;
+    resultBox.className = 'small error-text';
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+});
+
+$('s-webProvider').addEventListener('change', () => {
+  const provider = $('s-webProvider').value;
+  if (provider === 'bing') $('s-web-key-hint').textContent = 'Bing 不需要';
+  else if ($('s-webApiKey').value.trim()) $('s-web-key-hint').textContent = '待保存';
+  else $('s-web-key-hint').textContent = '需要 Key';
+});
 
 $('btn-test-credentials').addEventListener('click', async () => {
   const button = $('btn-test-credentials');
@@ -707,7 +862,11 @@ $('btn-save-credentials').addEventListener('click', async () => {
   try {
     await api('/api/credentials', {
       method: 'PUT',
-      body: { appId: $('s-appId').value, appSecret: $('s-appSecret').value },
+      body: {
+        appId: $('s-appId').value,
+        appSecret: $('s-appSecret').value,
+        accounts: collectAccounts(),
+      },
     });
     settingsDirty = false;
     await refreshState();
@@ -845,8 +1004,9 @@ function renderStatus() {
           : running
             ? '启动中'
             : '已停止';
+  const accountCount = 1 + (credentials.accounts?.length ?? 0);
   $('status-sub').textContent = online
-    ? `pid ${bot.pid ?? '-'}`
+    ? `pid ${bot.pid ?? '-'} · ${accountCount} 个机器人账号`
     : phase === 'error'
       ? bot.lastError || '看下面的日志'
       : phase === 'stalled'
@@ -918,8 +1078,536 @@ async function refreshState() {
   }
 }
 
+// ── 知识库 ───────────────────────────────────────────
+const kbState = { bases: [], currentId: null };
+
+function formatBytes(bytes) {
+  if (!bytes) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+async function loadKnowledge(preferredId) {
+  try {
+    const data = await api('/api/kb');
+    kbState.bases = data.bases ?? [];
+    const target = preferredId || kbState.currentId || kbState.bases[0]?.id;
+    kbState.currentId =
+      target && kbState.bases.some((base) => base.id === target) ? target : null;
+    renderKbList();
+    renderKbDetail();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function renderKbList() {
+  const container = $('kb-list');
+  container.innerHTML = '';
+  for (const base of kbState.bases) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `persona-item${base.id === kbState.currentId ? ' active' : ''}`;
+
+    const name = document.createElement('div');
+    name.className = 'pi-name';
+    const label = document.createElement('span');
+    label.textContent = base.name;
+    name.appendChild(label);
+    if (base.enabled === false) {
+      const badge = document.createElement('span');
+      badge.className = 'badge';
+      badge.textContent = '停用';
+      name.appendChild(badge);
+    }
+
+    const sub = document.createElement('div');
+    sub.className = 'pi-sub';
+    sub.textContent = `${base.files.length} 个文件 · ${base.chunks} 段`;
+
+    button.append(name, sub);
+    button.addEventListener('click', () => selectKb(base.id));
+    container.appendChild(button);
+  }
+  if (kbState.bases.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'muted small';
+    empty.textContent = '还没有知识库';
+    container.appendChild(empty);
+  }
+}
+
+function selectKb(id) {
+  kbState.currentId = id;
+  renderKbList();
+  renderKbDetail();
+  $('kb-hits').innerHTML = '';
+  $('kb-results').innerHTML = '';
+}
+
+function renderKbDetail() {
+  const base = kbState.bases.find((item) => item.id === kbState.currentId);
+  const empty = $('kb-empty');
+  const detail = $('kb-detail');
+
+  if (!base) {
+    empty.classList.remove('hidden');
+    detail.classList.add('hidden');
+    $('kb-title').textContent = '选择或新建知识库';
+    $('kb-sub').textContent = '支持 txt / md / json / csv / 代码 / html / docx';
+    $('kb-enabled').checked = false;
+    $('kb-enabled').disabled = true;
+    $('btn-kb-delete').disabled = true;
+    return;
+  }
+
+  empty.classList.add('hidden');
+  detail.classList.remove('hidden');
+  $('kb-title').textContent = base.name;
+  $('kb-sub').textContent = `${base.files.length} 个文件 · ${base.chunks} 段`;
+  $('kb-enabled').checked = base.enabled !== false;
+  $('kb-enabled').disabled = false;
+  $('btn-kb-delete').disabled = false;
+
+  const list = $('kb-files');
+  list.innerHTML = '';
+  if (base.files.length === 0) {
+    const text = document.createElement('p');
+    text.className = 'muted small';
+    text.textContent = '还没有文件。上传后会立刻切块建索引。';
+    list.appendChild(text);
+    return;
+  }
+
+  for (const file of base.files) {
+    const row = document.createElement('div');
+    row.className = 'kb-file';
+
+    const grow = document.createElement('div');
+    grow.className = 'grow';
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = file.name;
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = `${formatBytes(file.size)} · ${file.chars} 字 · ${file.chunks} 段${
+      file.method ? ` · ${file.method}` : ''
+    }${file.warning ? ` · ${file.warning}` : ''}`;
+    grow.append(name, meta);
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'icon-btn';
+    remove.textContent = '×';
+    remove.title = '删除这个文件';
+    remove.dataset.kbFile = file.name;
+
+    row.append(grow, remove);
+    list.appendChild(row);
+  }
+}
+
+function renderKbHits(hits) {
+  const box = $('kb-hits');
+  box.innerHTML = '';
+  if (!hits || hits.length === 0) {
+    const text = document.createElement('p');
+    text.className = 'muted small';
+    text.textContent = '没有命中任何片段。';
+    box.appendChild(text);
+    return;
+  }
+  for (const hit of hits) {
+    const card = document.createElement('div');
+    card.className = 'kb-hit';
+
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const left = document.createElement('span');
+    left.textContent = `《${hit.base}》${hit.file}`;
+    const right = document.createElement('span');
+    right.textContent = `${Number(hit.score).toFixed(1)} 分`;
+    meta.append(left, right);
+
+    const text = document.createElement('div');
+    text.className = 'text';
+    text.textContent = hit.text;
+
+    card.append(meta, text);
+    box.appendChild(card);
+  }
+}
+
+function renderKbResults(results) {
+  const box = $('kb-results');
+  box.innerHTML = '';
+  if (!results || results.length === 0) return;
+
+  const okCount = results.filter((item) => item.ok).length;
+  const summary = document.createElement('div');
+  summary.className = 'kb-results-head';
+  summary.textContent = `本次导入：成功 ${okCount} 个，失败 ${results.length - okCount} 个`;
+  box.appendChild(summary);
+
+  for (const item of results) {
+    const row = document.createElement('div');
+    row.className = `kb-result ${item.ok ? 'ok' : 'fail'}`;
+
+    const icon = document.createElement('span');
+    icon.className = 'icon';
+    icon.textContent = item.ok ? '✓' : '✗';
+
+    const body = document.createElement('div');
+    body.className = 'body';
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = item.savedName && item.savedName !== item.name
+      ? `${item.name} → ${item.savedName}`
+      : item.name;
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = item.ok
+      ? `${item.chars} 字 · ${item.chunks} 段${item.method ? ` · ${item.method}` : ''}${
+          item.warning ? ` · ${item.warning}` : ''
+        }`
+      : item.error;
+    body.append(name, meta);
+    row.append(icon, body);
+    box.appendChild(row);
+  }
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('读取文件失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+$('btn-kb-new').addEventListener('click', async () => {
+  const name = window.prompt('知识库名称', `知识库 ${kbState.bases.length + 1}`);
+  if (name === null) return;
+  try {
+    const result = await api('/api/kb', { method: 'POST', body: { name } });
+    await loadKnowledge(result.base.id);
+    toast('知识库已创建，可以上传文件了');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('btn-kb-delete').addEventListener('click', async () => {
+  if (!kbState.currentId) return;
+  const base = kbState.bases.find((item) => item.id === kbState.currentId);
+  if (!window.confirm(`删除知识库「${base?.name ?? ''}」？里面的文件也会一起删掉。`)) return;
+  try {
+    await api(`/api/kb/${encodeURIComponent(kbState.currentId)}`, { method: 'DELETE' });
+    kbState.currentId = null;
+    await loadKnowledge();
+    toast('知识库已删除');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('kb-enabled').addEventListener('change', async (event) => {
+  if (!kbState.currentId) return;
+  try {
+    await api(`/api/kb/${encodeURIComponent(kbState.currentId)}`, {
+      method: 'PATCH',
+      body: { enabled: event.target.checked },
+    });
+    await loadKnowledge(kbState.currentId);
+    toast(event.target.checked ? '已启用' : '已停用（聊天时不再检索）');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('btn-kb-upload').addEventListener('click', () => $('kb-file').click());
+
+$('kb-file').addEventListener('change', async (event) => {
+  const files = [...event.target.files];
+  event.target.value = '';
+  if (!kbState.currentId || files.length === 0) return;
+
+  const status = $('kb-upload-status');
+  $('kb-results').innerHTML = '';
+  status.textContent = `读取 ${files.length} 个文件…`;
+
+  const prepared = [];
+  for (const file of files) {
+    if (file.size > 10 * 1024 * 1024) {
+      prepared.push({ file, error: '超过 10MB 上限' });
+      continue;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      prepared.push({ file, data: dataUrl.includes(',') ? dataUrl.split(',')[1] : '' });
+    } catch (error) {
+      prepared.push({ file, error: `读取失败：${error.message}` });
+    }
+  }
+
+  const sendable = prepared.filter((item) => item.data);
+  let results = prepared
+    .filter((item) => item.error)
+    .map((item) => ({ name: item.file.name, ok: false, error: item.error }));
+
+  if (sendable.length > 0) {
+    status.textContent = `上传 ${sendable.length} 个文件…`;
+    try {
+      const response = await api(`/api/kb/${encodeURIComponent(kbState.currentId)}/files`, {
+        method: 'POST',
+        body: { files: sendable.map((item) => ({ name: item.file.name, data: item.data })) },
+      });
+      results = [...response.results, ...results];
+    } catch (error) {
+      results = [
+        ...sendable.map((item) => ({ name: item.file.name, ok: false, error: error.message })),
+        ...results,
+      ];
+    }
+  }
+
+  status.textContent = '';
+  renderKbResults(results);
+  await loadKnowledge(kbState.currentId);
+
+  const okCount = results.filter((item) => item.ok).length;
+  const failCount = results.length - okCount;
+  toast(
+    failCount > 0 ? `导入完成：成功 ${okCount} 个，失败 ${failCount} 个` : `${okCount} 个文件全部导入成功`,
+    failCount > 0 ? 'error' : 'ok',
+  );
+});
+
+$('kb-files').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-kb-file]');
+  if (!button || !kbState.currentId) return;
+  const name = button.dataset.kbFile;
+  if (!window.confirm(`删除文件「${name}」？`)) return;
+  try {
+    await api(`/api/kb/${encodeURIComponent(kbState.currentId)}/files/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    });
+    await loadKnowledge(kbState.currentId);
+    toast('文件已删除');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+async function runKbSearch() {
+  const query = $('kb-query').value.trim();
+  if (!query || !kbState.currentId) return;
+  try {
+    const result = await api(`/api/kb/${encodeURIComponent(kbState.currentId)}/search`, {
+      method: 'POST',
+      body: { query, limit: 5 },
+    });
+    renderKbHits(result.hits);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+$('btn-kb-search').addEventListener('click', runKbSearch);
+$('kb-query').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') runKbSearch();
+});
+
+// ── 语音包 / 表情包 ───────────────────────────────────
+function formatVoiceDuration(ms) {
+  const total = Math.round(Number(ms) / 1000);
+  if (!total) return '';
+  const min = Math.floor(total / 60);
+  const sec = total % 60;
+  return `${min}:${String(sec).padStart(2, '0')}`;
+}
+
+async function loadVoices() {
+  try {
+    const data = await api('/api/voices');
+    const voices = data.voices ?? [];
+    $('voice-badge').textContent = `${voices.length} 条`;
+    $('voice-badge').className = `badge ${voices.length > 0 ? 'ok' : ''}`;
+    const box = $('voice-list');
+    box.innerHTML = '';
+    if (voices.length === 0) {
+      const text = document.createElement('p');
+      text.className = 'muted small';
+      text.textContent = '还没有语音。上传 mp3 / wav 后会自动转成 SILK。';
+      box.appendChild(text);
+      return;
+    }
+    for (const voice of voices) {
+      const row = document.createElement('div');
+      row.className = 'kb-file';
+      const grow = document.createElement('div');
+      grow.className = 'grow';
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = voice.name;
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const bits = [];
+      if (voice.durationMs) bits.push(formatVoiceDuration(voice.durationMs));
+      if (voice.tags?.length) bits.push(voice.tags.join(' / '));
+      bits.push(`${formatBytes(voice.size)}`);
+      meta.textContent = bits.join(' · ');
+      grow.append(name, meta);
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'icon-btn';
+      remove.textContent = '×';
+      remove.dataset.voiceId = voice.id;
+      row.append(grow, remove);
+      box.appendChild(row);
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function loadStickers() {
+  try {
+    const data = await api('/api/stickers');
+    const items = data.items ?? [];
+    $('sticker-badge').textContent = `${data.count ?? items.length} 张`;
+    $('sticker-badge').className = `badge ${(data.count ?? 0) > 0 ? 'ok' : ''}`;
+    const box = $('sticker-list');
+    box.innerHTML = '';
+    if (items.length === 0) {
+      const text = document.createElement('p');
+      text.className = 'muted small';
+      text.textContent = '还没有表情包。群里有人发图时会自动收藏。';
+      box.appendChild(text);
+      return;
+    }
+    for (const item of items.slice(0, 30)) {
+      const row = document.createElement('div');
+      row.className = 'kb-file';
+      const grow = document.createElement('div');
+      grow.className = 'grow';
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = item.tags?.slice(0, 3).join(' / ') || '未标注表情包';
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = `${formatBytes(item.size)} · 用过 ${item.uses ?? 0} 次`;
+      grow.append(name, meta);
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'icon-btn';
+      remove.textContent = '×';
+      remove.dataset.stickerId = item.id;
+      row.append(grow, remove);
+      box.appendChild(row);
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+$('btn-voice-upload').addEventListener('click', () => $('voice-file').click());
+
+$('voice-file').addEventListener('change', async (event) => {
+  const files = [...event.target.files];
+  event.target.value = '';
+  if (files.length === 0) return;
+  const status = $('voice-status');
+  for (let index = 0; index < files.length; index += 1) {
+    const file = files[index];
+    if (file.size > 10 * 1024 * 1024) {
+      toast(`${file.name} 超过 10MB`, 'error');
+      continue;
+    }
+    status.textContent = `转码中 ${index + 1}/${files.length}：${file.name}`;
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      await api('/api/voices', {
+        method: 'POST',
+        body: { name: file.name, data: dataUrl.includes(',') ? dataUrl.split(',')[1] : '' },
+      });
+      toast(`${file.name} 已转成语音`);
+    } catch (error) {
+      toast(`${file.name}：${error.message}`, 'error');
+    }
+  }
+  status.textContent = '支持 mp3 / wav / silk，单个 ≤ 10MB';
+  await loadVoices();
+});
+
+$('voice-list').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-voice-id]');
+  if (!button) return;
+  if (!window.confirm('删除这条语音？')) return;
+  try {
+    await api(`/api/voices/${encodeURIComponent(button.dataset.voiceId)}`, { method: 'DELETE' });
+    await loadVoices();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('btn-sticker-clear').addEventListener('click', async () => {
+  if (!window.confirm('清空表情包库？这个操作不可恢复。')) return;
+  try {
+    await api('/api/stickers', { method: 'DELETE' });
+    await loadStickers();
+    toast('表情包已清空');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
+$('btn-sticker-check').addEventListener('click', async () => {
+  const box = $('sticker-diagnostics');
+  box.textContent = '检测中…';
+  try {
+    const result = await api('/api/stickers/diagnostics');
+    box.innerHTML = '';
+    for (const check of result.checks ?? []) {
+      const row = document.createElement('div');
+      row.className = `sticker-check ${check.ok ? 'is-ok' : check.required ? 'is-fail' : 'is-warn'}`;
+      const icon = document.createElement('span');
+      icon.textContent = check.ok ? '✓' : check.required ? '✗' : '!';
+      const text = document.createElement('div');
+      const label = document.createElement('strong');
+      label.textContent = check.label;
+      const detail = document.createElement('span');
+      detail.textContent = check.detail || '';
+      text.append(label, detail);
+      row.append(icon, text);
+      box.appendChild(row);
+    }
+    toast(result.ok ? '表情包功能正常' : '表情包功能有必检项未通过', result.ok ? 'ok' : 'error');
+  } catch (error) {
+    box.textContent = `检测失败：${error.message}`;
+    toast(error.message, 'error');
+  }
+});
+
+$('sticker-list').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-sticker-id]');
+  if (!button) return;
+  try {
+    await api(`/api/stickers/${encodeURIComponent(button.dataset.stickerId)}`, { method: 'DELETE' });
+    await loadStickers();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+});
+
 // ── 启动 ─────────────────────────────────────────────
 setInterval(refreshState, 2500);
 setInterval(pollLogs, 900);
 showLogPlaceholder();
 refreshState().then(pollLogs);
+

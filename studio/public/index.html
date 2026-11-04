@@ -36,6 +36,7 @@
       <nav class="tabs">
         <button class="tab active" data-tab="dashboard">控制台</button>
         <button class="tab" data-tab="personas">人设</button>
+        <button class="tab" data-tab="kb">知识库</button>
         <button class="tab" data-tab="settings">设置</button>
       </nav>
 
@@ -247,6 +248,62 @@
           </div>
         </section>
 
+        <!-- ── 知识库 ─────────────────────────────────── -->
+        <section id="tab-kb" class="view">
+          <div class="persona-layout">
+            <aside class="card persona-side">
+              <div class="card-head compact">
+                <div>
+                  <h2>知识库</h2>
+                  <p class="muted small">上传的资料会按问题检索，自动带进聊天</p>
+                </div>
+                <button id="btn-kb-new" class="btn small primary">＋ 新建</button>
+              </div>
+              <div id="kb-list" class="persona-list"></div>
+              <p class="muted tiny">保存后最多 2 秒生效，不需要重启机器人。</p>
+            </aside>
+
+            <section class="card persona-editor">
+              <div class="card-head">
+                <div>
+                  <h2 id="kb-title">选择或新建知识库</h2>
+                  <p id="kb-sub" class="muted small">支持 PDF / Word / PPT / Excel / txt / md / 代码 / html</p>
+                </div>
+                <div class="row gap wrap">
+                  <label class="check small"><input id="kb-enabled" type="checkbox" disabled /> 启用</label>
+                  <button id="btn-kb-delete" class="btn small danger ghost" disabled>删除知识库</button>
+                </div>
+              </div>
+
+              <div id="kb-empty" class="kb-empty muted">
+                还没有知识库。点左上角「＋ 新建」，然后把 PDF、Word、产品手册、FAQ 之类的文件拖进来。
+              </div>
+
+              <div id="kb-detail" class="hidden">
+                <div class="kb-upload">
+                  <input id="kb-file" type="file" multiple hidden />
+                  <button id="btn-kb-upload" class="btn primary">上传文件</button>
+                  <span id="kb-upload-status" class="muted small"></span>
+                </div>
+
+                <div id="kb-results" class="kb-results"></div>
+
+                <div id="kb-files" class="kb-files"></div>
+
+                <div class="kb-search">
+                  <h3>试检索</h3>
+                  <p class="muted small">输入一句用户可能会问的话，看会命中哪段资料。</p>
+                  <div class="row gap">
+                    <input id="kb-query" class="input" placeholder="例如：专业版多少钱？" />
+                    <button id="btn-kb-search" class="btn">检索</button>
+                  </div>
+                  <div id="kb-hits" class="kb-hits"></div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </section>
+
         <!-- ── 设置 ───────────────────────────────────── -->
         <section id="tab-settings" class="view">
           <div class="settings-grid">
@@ -267,6 +324,14 @@
                 <input id="s-appSecret" class="input" type="password" placeholder="粘贴 AppSecret" />
               </label>
               <p class="muted small">在开放平台「机器人密钥」里复制完整的一串（通常 32 位）。如果只有十几位，多半是没复制全或者把别处的密钥填进来了。</p>
+              <div class="account-extra">
+                <div class="account-extra-head">
+                  <span>附加机器人（最多 2 个，总共 3 个）</span>
+                  <button id="btn-add-account" class="btn small ghost" type="button">＋ 添加</button>
+                </div>
+                <div id="account-list" class="account-list"></div>
+                <p class="muted small">多个账号会同时连接，共用同一套人设、知识库和设置。</p>
+              </div>
               <div class="row gap">
                 <button id="btn-save-credentials" class="btn primary">保存凭据</button>
                 <button id="btn-test-credentials" class="btn">测试是否能拿到 token</button>
@@ -417,6 +482,10 @@
                 <input id="s-readTextFiles" type="checkbox" />
                 <span>文本文件（txt/md/json/csv…）直接读内容</span>
               </label>
+              <label class="check">
+                <input id="s-readGroupImages" type="checkbox" />
+                <span>群里没 @ 它的图片也自动识别（记进上下文，不回复）</span>
+              </label>
               <p class="muted small">不配 Key 也能用，只是图片会变成“[图片]”，模型会说自己看不到。</p>
               <p class="muted small">常用：智谱 <code>https://open.bigmodel.cn/api/paas/v4</code> + <code>glm-4v-flash</code>（免费）；OpenAI <code>gpt-4o-mini</code>。注意 DeepSeek 的模型不能看图。</p>
             </div>
@@ -452,6 +521,100 @@
                 </label>
               </div>
               <p class="muted small">没配 Key 时模型不会收到画图指令；配好后它会在想发图时输出 [[IMAGE: 画面描述]]，由插件生成并发送。</p>
+            </div>
+
+            <div class="card wide">
+              <div class="card-head">
+                <div>
+                  <h2>联网搜索</h2>
+                  <p class="muted small">需要实时信息时搜网页 · 默认 Bing 免 Key</p>
+                </div>
+                <span id="web-badge" class="badge">未启用</span>
+              </div>
+              <div class="grid-2">
+                <label class="check">
+                  <input id="s-webEnabled" type="checkbox" />
+                  <span>启用联网</span>
+                </label>
+                <label class="check">
+                  <input id="s-webAuto" type="checkbox" />
+                  <span>自动判断（关掉后只用 /search）</span>
+                </label>
+              </div>
+              <div class="grid-2">
+                <label class="field">
+                  <span>搜索服务</span>
+                  <select id="s-webProvider" class="input">
+                    <option value="bing">Bing（免 Key，国内可访问）</option>
+                    <option value="tavily">Tavily（需 Key）</option>
+                    <option value="bocha">博查（需 Key）</option>
+                    <option value="zhipu">智谱（需 Key）</option>
+                    <option value="searxng">SearXNG（自建实例）</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>API Key <em id="s-web-key-hint">Bing 不需要</em></span>
+                  <input id="s-webApiKey" class="input" type="password" placeholder="tvly-... / sk-..." />
+                </label>
+              </div>
+              <label class="field">
+                <span>实例地址 <em>仅 SearXNG 需要</em></span>
+                <input id="s-webBaseUrl" class="input" placeholder="https://searx.example.com" />
+              </label>
+              <div class="row gap">
+                <button id="btn-test-web" class="btn small">测试联网</button>
+                <span id="s-web-test-result" class="muted small">用「今天 新闻」真搜一次</span>
+              </div>
+              <p class="muted small">开着时，出现“今天 / 最新 / 天气 / 股价…”这类消息会自动搜；结果摘要会带时间与来源注入对话。搜索失败只记日志，不影响聊天。</p>
+            </div>
+
+            <div class="card wide">
+              <div class="card-head">
+                <div>
+                  <h2>语音包</h2>
+                  <p class="muted small">上传 mp3 / wav，自动转成 SILK · 想发语音时用 [[VOICE: 关键词]]</p>
+                </div>
+                <span id="voice-badge" class="badge">0 条</span>
+              </div>
+              <label class="check">
+                <input id="s-voiceEnabled" type="checkbox" />
+                <span>允许它发语音</span>
+              </label>
+              <div class="kb-upload" style="margin-top:12px">
+                <input id="voice-file" type="file" accept=".mp3,.wav,.silk" multiple hidden />
+                <button id="btn-voice-upload" class="btn primary">上传语音</button>
+                <span id="voice-status" class="muted small">支持 mp3 / wav / silk，单个 ≤ 10MB</span>
+              </div>
+              <div id="voice-list" class="kb-files"></div>
+              <p class="muted small">文件名就是关键词（例如「撒娇.mp3」）。模型输出 [[VOICE: 撒娇]] 时会优先选它；没命中就随机一条。上传后重启机器人生效。</p>
+            </div>
+
+            <div class="card wide">
+              <div class="card-head">
+                <div>
+                  <h2>表情包</h2>
+                  <p class="muted small">自动收藏群聊里的图片 · 想发时用 [[STICKER: 关键词]]</p>
+                </div>
+                <span id="sticker-badge" class="badge">0 张</span>
+              </div>
+              <div class="grid-2">
+                <label class="check">
+                  <input id="s-stickerEnabled" type="checkbox" />
+                  <span>允许它发表情包</span>
+                </label>
+                <label class="check">
+                  <input id="s-stickerAutoCollect" type="checkbox" />
+                  <span>自动收藏群聊图片</span>
+                </label>
+              </div>
+              <div class="row gap" style="margin-top:12px">
+                <button id="btn-sticker-clear" class="btn small danger ghost">清空表情包</button>
+                <button id="btn-sticker-check" class="btn small">检测表情包功能</button>
+                <span class="muted small">最多存 300 张，同样的图只存一次</span>
+              </div>
+              <div id="sticker-diagnostics" class="sticker-diagnostics"></div>
+              <div id="sticker-list" class="kb-files" style="margin-top:12px"></div>
+              <p class="muted small">群里有人发图时会自动识别并收藏（需要视觉模型）；模型输出 [[STICKER: 开心]] 时按描述/关键词挑一张。</p>
             </div>
           </div>
 

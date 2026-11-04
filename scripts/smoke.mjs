@@ -7,6 +7,7 @@
  * 需要先跑一次 `node scripts/dev-link.mjs` 准备依赖。
  */
 import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { PersonaStore, resolveReplyStyle } from '../src/persona.js';
@@ -233,6 +234,10 @@ console.log(`✔ 网关装配正常（${bot.getMiddlewares().length} 层中间�
 // ── 9. 插件 apply() 全流程（不启动连接）───────────────
 process.env.QQBOT_APPID = '123456';
 process.env.QQBOT_SECRET = 'fake-secret';
+// 隔离状态目录，避免和真实运行的机器人抢单实例锁
+const isolatedHome = join(ROOT, '.tmp', 'smoke-home');
+mkdirSync(isolatedHome, { recursive: true });
+process.env.DSH_HOME = isolatedHome;
 const applyEffects = [];
 const applyEvents = {};
 const applyCtx = {

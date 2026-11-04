@@ -17,6 +17,15 @@ export const ConfigSchema = Schema.object({
   appSecret: Schema.string()
     .default('')
     .description('QQ 机器人 AppSecret（留空则读环境变量 QQBOT_SECRET）'),
+  accounts: Schema.array(
+    Schema.object({
+      name: Schema.string().default('').description('备注名'),
+      appId: Schema.string().default('').description('AppID'),
+      appSecret: Schema.string().default('').description('AppSecret'),
+    }),
+  )
+    .default([])
+    .description('同时运行的附加机器人（最多再 2 个，总共 3 个）'),
 
   // ── 模型 ──────────────────────────────────────────────
   provider: Schema.string().description('模型提供方；留空沿用 DSH 默认模型'),
@@ -122,6 +131,9 @@ export const ConfigSchema = Schema.object({
     maxChars: Schema.number().default(300).description('图片描述最多保留多少字'),
     timeoutMs: Schema.number().default(20000).description('视觉请求超时(ms)'),
     maxImageBytes: Schema.number().default(8000000).description('超过这个大小的图片不下载'),
+    readGroupImages: Schema.boolean()
+      .default(true)
+      .description('群里没 @ 它的图片也自动识别，记进上下文'),
   })
     .default({
       enabled: true,
@@ -132,6 +144,7 @@ export const ConfigSchema = Schema.object({
       maxChars: 300,
       timeoutMs: 20000,
       maxImageBytes: 8000000,
+      readGroupImages: true,
     })
     .description('图片识别（可选）'),
   media: Schema.object({
@@ -163,12 +176,60 @@ export const ConfigSchema = Schema.object({
       maxPerTurn: 1,
     })
     .description('AI 画图（可选）'),
+
+  // ── 语音 / 表情包 ────────────────────────────────────
+  voice: Schema.object({
+    enabled: Schema.boolean().default(true).description('允许发语音包'),
+    maxPerTurn: Schema.number().default(1).description('每轮最多发几条语音'),
+  })
+    .default({ enabled: true, maxPerTurn: 1 })
+    .description('语音包'),
+  stickers: Schema.object({
+    enabled: Schema.boolean().default(true).description('允许发表情包'),
+    autoCollect: Schema.boolean().default(true).description('自动收藏群聊里的图片'),
+    maxPerTurn: Schema.number().default(1).description('每轮最多发几张'),
+  })
+    .default({ enabled: true, autoCollect: true, maxPerTurn: 1 })
+    .description('表情包'),
+
   groupReplyMode: Schema.union(['auto', 'active', 'passive'])
     .default('auto')
     .description('群聊回复方式：auto=先试不引用原消息（失败自动回退），passive=总是引用回复'),
   onImageError: Schema.string()
     .default('画图失败了，等会儿再试')
     .description('画图失败时回的话；留空则沉默'),
+
+  // ── 知识库 ──────────────────────────────────────────
+  knowledge: Schema.object({
+    enabled: Schema.boolean().default(true).description('是否在聊天时检索知识库'),
+    topK: Schema.number().default(4).description('每次最多注入几段资料'),
+    maxChars: Schema.number().default(1200).description('注入资料的最大字数'),
+  })
+    .default({ enabled: true, topK: 4, maxChars: 1200 })
+    .description('知识库检索'),
+
+  // ── 联网搜索 ─────────────────────────────────────────
+  web: Schema.object({
+    enabled: Schema.boolean().default(false).description('是否允许联网搜索实时信息'),
+    auto: Schema.boolean().default(true).description('自动判断是否需要联网（关掉后只用 /search）'),
+    provider: Schema.string().default('bing').description('bing / tavily / bocha / zhipu / searxng'),
+    apiKey: Schema.string().default('').description('搜索服务的 API Key（Bing 不需要）'),
+    baseUrl: Schema.string().default('').description('SearXNG 实例地址，或自定义 API 根地址'),
+    maxResults: Schema.number().default(3).description('每次注入几条结果'),
+    timeoutMs: Schema.number().default(12000).description('搜索超时（ms）'),
+    cacheTtlSec: Schema.number().default(600).description('同一查询的缓存秒数'),
+  })
+    .default({
+      enabled: false,
+      auto: true,
+      provider: 'bing',
+      apiKey: '',
+      baseUrl: '',
+      maxResults: 3,
+      timeoutMs: 12000,
+      cacheTtlSec: 600,
+    })
+    .description('联网搜索'),
 
   // ── 运行参数 ─────────────────────────────────────────
   onErrorReply: Schema.string()

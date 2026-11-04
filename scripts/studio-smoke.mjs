@@ -242,6 +242,33 @@ try {
   assert.equal(profileConfig.credentials.appSecret, 'new-secret');
   check('保存凭据到 profile config.json');
 
+  const multi = await api('/api/credentials', {
+    method: 'PUT',
+    body: {
+      appId: '654321',
+      appSecret: '',
+      accounts: [
+        { name: '二号', appId: '222222', appSecret: 'secret-2' },
+        { name: '三号', appId: '333333', appSecret: 'secret-3' },
+        { name: '四号', appId: '444444', appSecret: 'secret-4' },
+      ],
+    },
+  });
+  assert.equal(multi.credentials.accounts.length, 2);
+  assert.equal(multi.credentials.accounts[0].appId, '222222');
+  assert.equal(multi.credentials.accounts[0].hasSecret, true);
+  assert.equal(multi.credentials.accounts[1].appId, '333333');
+  const multiConfig = JSON.parse(readFileSync(join(PROFILE_DIR, 'config.json'), 'utf8'));
+  assert.equal(multiConfig.accounts.length, 2);
+  assert.equal(multiConfig.accounts[1].appSecret, 'secret-3');
+  check('多机器人凭据（最多 3 个，附加最多 2 个）');
+
+  const diagnostics = await api('/api/stickers/diagnostics');
+  assert.ok(Array.isArray(diagnostics.checks));
+  assert.equal(diagnostics.checks[0].required, true);
+  assert.equal(typeof diagnostics.count, 'number');
+  check('表情包功能检测接口');
+
   const logs = await api('/api/logs?cursor=0');
   assert.equal(typeof logs.cursor, 'number');
   await api('/api/logs/clear', { method: 'POST' });
@@ -274,6 +301,119 @@ try {
   assert.equal(visionProbe.valid, false);
   assert.match(visionProbe.message, /网址/);
   check('视觉测试接口指出 Key 填错');
+
+  const webSaved = await api('/api/settings', {
+    method: 'PUT',
+    body: { web: { enabled: true, provider: 'bing', auto: true } },
+  });
+  assert.equal(webSaved.settings.web.enabled, true);
+  assert.equal(webSaved.settings.web.apiKey, '');
+  check('保存联网开关');
+
+  const webProbe = await api('/api/web/test', {
+    method: 'POST',
+    body: { provider: 'nope' },
+  });
+  assert.equal(webProbe.valid, false);
+  assert.match(webProbe.message, /不支持/);
+  check('联网测试接口返回错误');
+
+  const kbEmpty = await api('/api/kb');
+  assert.equal(kbEmpty.bases.length, 0);
+  const kbCreated = await api('/api/kb', { method: 'POST', body: { name: '测试知识库' } });
+  const kbId = kbCreated.base.id;
+  const kbUpload = await api(`/api/kb/${kbId}/files`, {
+    method: 'POST',
+    body: { name: '价格.md', data: Buffer.from('专业版 199 元，标准版 99 元。').toString('base64') },
+  });
+  assert.equal(kbUpload.file.chunks, 1);
+  const kbSearch = await api(`/api/kb/${kbId}/search`, {
+    method: 'POST',
+    body: { query: '专业版多少钱' },
+  });
+  assert.ok(kbSearch.hits.length > 0);
+  assert.match(kbSearch.hits[0].text, /199/);
+  await api(`/api/kb/${kbId}`, { method: 'PATCH', body: { enabled: false } });
+  const kbDisabled = await api(`/api/kb/${kbId}/search`, {
+    method: 'POST',
+    body: { query: '专业版多少钱' },
+  });
+  assert.equal(kbDisabled.hits.length, 0);
+  await api(`/api/kb/${kbId}/files/${encodeURIComponent('价格.md')}`, { method: 'DELETE' });
+  const kbAfterRemove = await api('/api/kb');
+  assert.equal(kbAfterRemove.bases[0].files.length, 0);
+
+  // 批量上传：成功/失败要逐个返回
+  const pdfContent = 'BT /F1 12 Tf 20 100 Td (Hello PDF) Tj ET';
+  const pdf = Buffer.from(
+    `%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj
+4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+5 0 obj << /Length ${pdfContent.length} >>
+stream
+${pdfContent}
+endstream
+endobj
+trailer << /Root 1 0 R >>
+%%EOF`,
+    'latin1',
+  );
+  const batch = await api(`/api/kb/${kbId}/files`, {
+    method: 'POST',
+    body: {
+      files: [
+        { name: 'PDF 说明.pdf', data: pdf.toString('base64') },
+        { name: '二进制.bin', data: Buffer.from([0, 1, 2, 0, 255]).toString('base64') },
+      ],
+    },
+  });
+  assert.equal(batch.results.length, 2);
+  assert.equal(batch.results[0].ok, true, 'PDF 应该能读');
+  assert.ok(batch.results[0].chars > 0);
+  assert.equal(batch.results[1].ok, false, '二进制应明确失败');
+  assert.match(batch.results[1].error, /二进制|不支持/);
+  check('知识库：批量上传逐条返回成功/失败');
+
+  await api(`/api/kb/${kbId}`, { method: 'DELETE' });
+  check('知识库：新建/上传/检索/停用/删除');
+
+  const rate = 24000;
+  const samples = Math.round(rate * 0.3);
+  const wav = Buffer.alloc(44 + samples * 2);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(36 + samples * 2, 4);
+  wav.write('WAVE', 8);
+  wav.write('fmt ', 12);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24);
+  wav.writeUInt32LE(rate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(samples * 2, 40);
+  for (let index = 0; index < samples; index += 1) {
+    wav.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 440 * index) / rate) * 10000), 44 + index * 2);
+  }
+  const voiceUpload = await api('/api/voices', {
+    method: 'POST',
+    body: { name: '撒娇.wav', data: wav.toString('base64') },
+  });
+  assert.equal(voiceUpload.voices.length, 1);
+  assert.ok(voiceUpload.voice.tags.includes('撒娇'));
+  assert.ok(voiceUpload.voice.file.endsWith('.silk'));
+  const voiceList = await api('/api/voices');
+  assert.equal(voiceList.voices.length, 1);
+  await api(`/api/voices/${voiceUpload.voice.id}`, { method: 'DELETE' });
+  check('语音包：上传转码/列表/删除');
+
+  const stickerState = await api('/api/stickers');
+  assert.equal(stickerState.count, 0);
+  assert.ok(Array.isArray(stickerState.items));
+  check('表情包：接口可用');
 
   console.log(`\n全部 ${results.length} 项工作台集成测试通过。`);
 } finally {

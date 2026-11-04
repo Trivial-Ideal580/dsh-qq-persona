@@ -8,10 +8,14 @@
  * 默认只监听 127.0.0.1，不对外暴露。
  */
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, extname, join, normalize } from 'node:path';
 import { installPlugin } from '../scripts/install-lib.mjs';
+import { KnowledgeStore } from '../src/knowledge.js';
+import { WebSearch } from '../src/websearch.js';
+import { VoiceStore } from '../src/voice.js';
+import { StickerStore } from '../src/stickers.js';
 import { BotProcess } from './lib/bot.mjs';
 import { PersonaService } from './lib/personas.mjs';
 import { findDsh, makePaths, profileSummary, PROJECT_ROOT } from './lib/paths.mjs';
@@ -92,6 +96,10 @@ const personaService = new PersonaService({
   logger: console,
 });
 
+const knowledge = new KnowledgeStore({ dir: join(paths.stateDir, 'knowledge'), logger: console });
+const voiceStore = new VoiceStore({ dir: join(paths.stateDir, 'voices'), logger: console });
+const stickerStore = new StickerStore({ dir: join(paths.stateDir, 'stickers'), logger: console });
+
 const PUBLIC_DIR = join(PROJECT_ROOT, 'studio', 'public');
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -124,12 +132,12 @@ function logStudioError(req, pathname, error) {
   }
 }
 
-async function readJson(req) {
+async function readJson(req, limit = 1_000_000) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 1_000_000) throw new Error('请求体太大');
+    if (size > limit) throw new Error('请求体太大');
     chunks.push(chunk);
   }
   if (chunks.length === 0) return {};
@@ -151,7 +159,12 @@ function publicSettings(settings) {
   imagegen.apiKey = '';
   imagegen.hasKey = hasImageKey;
 
-  return { ...settings, vision, imagegen };
+  const web = { ...(settings.web ?? {}) };
+  const hasWebKey = Boolean(String(web.apiKey ?? '').trim());
+  web.apiKey = '';
+  web.hasKey = hasWebKey;
+
+  return { ...settings, vision, imagegen, web };
 }
 
 function buildState() {
@@ -201,8 +214,197 @@ async function handleApi(req, res, url) {
     return json(res, 400, { ok: false, error: 'URL 编码不合法' });
   }
   const [, resource, id, action] = parts;
+  const extra = parts[4];
 
   if (resource === 'state' && method === 'GET') return json(res, 200, buildState());
+
+  if (resource === 'voices') {
+    if (method === 'GET' && !id) {
+      return json(res, 200, { ok: true, voices: voiceStore.list().map(({ path, ...rest }) => rest) });
+    }
+    if (method === 'POST' && !id) {
+      const body = await readJson(req, 20 * 1024 * 1024);
+      try {
+        const buffer = Buffer.from(String(body.data ?? ''), 'base64');
+        const item = await voiceStore.add({
+          name: String(body.name ?? 'voice.mp3'),
+          buffer,
+          tags: String(body.tags ?? ''),
+        });
+        return json(res, 200, { ok: true, voice: item, voices: voiceStore.list() });
+      } catch (error) {
+        return json(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    if (method === 'DELETE' && id) {
+      voiceStore.remove(id);
+      return json(res, 200, { ok: true, voices: voiceStore.list() });
+    }
+  }
+
+  if (resource === 'stickers') {
+    if (method === 'GET' && id === 'diagnostics') {
+      const settings = readStudioSettings(paths);
+      const vision = settings.vision ?? {};
+      const items = stickerStore.list();
+      const tagged = items.filter((item) => Array.isArray(item.tags) && item.tags.length > 0).length;
+      const hasVision = Boolean(String(vision.apiKey || process.env.VISION_API_KEY || '').trim());
+      let writable = false;
+      let writeError;
+      try {
+        mkdirSync(stickerStore.dir, { recursive: true });
+        const probe = join(stickerStore.dir, '.write-test');
+        writeFileSync(probe, 'ok', 'utf8');
+        rmSync(probe, { force: true });
+        writable = true;
+      } catch (error) {
+        writeError = error instanceof Error ? error.message : String(error);
+      }
+      const bot = botProcess.status();
+      const checks = [
+        { label: '表情包存储目录可写', ok: writable, detail: writeError || stickerStore.dir, required: true },
+        {
+          label: '自动收藏已开启',
+          ok: settings.stickers?.enabled !== false && settings.stickers?.autoCollect !== false,
+          detail:
+            settings.stickers?.enabled === false
+              ? '表情包功能已关闭'
+              : settings.stickers?.autoCollect === false
+                ? '自动收藏已关闭'
+                : '新图片会自动收藏到本地',
+          required: true,
+        },
+        {
+          label: '视觉模型已配置（用于给表情包打标签）',
+          ok: hasVision,
+          detail: hasVision
+            ? `${vision.baseUrl || '默认地址'} / ${vision.model || '默认模型'}`
+            : '未配置视觉模型：图片仍会收藏，但没有标签，只能随机发送',
+          required: false,
+        },
+        {
+          label: '库里已有表情包',
+          ok: items.length > 0,
+          detail: `${items.length} 张，其中 ${tagged} 张有标签`,
+          required: false,
+        },
+        {
+          label: '机器人正在运行',
+          ok: bot.running && bot.phase === 'online',
+          detail: bot.running ? `phase=${bot.phase}` : '机器人未启动',
+          required: false,
+        },
+      ];
+      return json(res, 200, {
+        ok: checks.filter((check) => check.required).every((check) => check.ok),
+        checks,
+        count: items.length,
+        tagged,
+        dir: stickerStore.dir,
+      });
+    }
+    if (method === 'GET') {
+      return json(res, 200, {
+        ok: true,
+        count: stickerStore.count(),
+        items: stickerStore.list().map(({ path, ...rest }) => rest),
+      });
+    }
+    if (method === 'DELETE' && !id) {
+      stickerStore.clear();
+      return json(res, 200, { ok: true, count: 0, items: [] });
+    }
+    if (method === 'DELETE' && id) {
+      stickerStore.remove(id);
+      return json(res, 200, { ok: true, count: stickerStore.count(), items: stickerStore.list() });
+    }
+  }
+
+  if (resource === 'kb') {
+    if (method === 'GET' && !id) {
+      return json(res, 200, { ok: true, bases: knowledge.list(), stats: knowledge.stats() });
+    }
+    if (method === 'POST' && !id) {
+      const body = await readJson(req);
+      const base = knowledge.create(body.name);
+      return json(res, 200, { ok: true, base: { ...base, chunks: 0 }, stats: knowledge.stats() });
+    }
+    if (!id) return json(res, 404, { ok: false, error: '缺少知识库 id' });
+
+    if (method === 'PATCH' && !action) {
+      const body = await readJson(req);
+      const base = knowledge.update(id, body);
+      return json(res, 200, { ok: true, base, bases: knowledge.list() });
+    }
+    if (method === 'DELETE' && !action) {
+      knowledge.remove(id);
+      return json(res, 200, { ok: true, bases: knowledge.list(), stats: knowledge.stats() });
+    }
+
+    if (action === 'files') {
+      if (method === 'POST') {
+        const body = await readJson(req, 60 * 1024 * 1024);
+
+        // 批量上传：每个文件单独返回成功/失败，前端逐条展示
+        if (Array.isArray(body.files)) {
+          const results = [];
+          for (const item of body.files) {
+            const originalName = String(item?.name ?? 'file');
+            try {
+              const buffer = Buffer.from(String(item?.data ?? ''), 'base64');
+              if (buffer.length === 0) throw new Error('文件是空的');
+              const added = knowledge.addFile(id, { name: originalName, buffer });
+              results.push({
+                name: originalName,
+                savedName: added.file.name,
+                ok: true,
+                chars: added.file.chars,
+                chunks: added.file.chunks,
+                method: added.file.method ?? null,
+                warning: added.warning ?? null,
+              });
+            } catch (error) {
+              results.push({
+                name: originalName,
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+          return json(res, 200, {
+            ok: true,
+            results,
+            bases: knowledge.list(),
+            stats: knowledge.stats(),
+          });
+        }
+
+        const buffer = Buffer.from(String(body.data ?? ''), 'base64');
+        if (buffer.length === 0) return json(res, 400, { ok: false, error: '文件内容是空的' });
+        const result = knowledge.addFile(id, { name: String(body.name ?? 'file'), buffer });
+        return json(res, 200, {
+          ok: true,
+          file: result.file,
+          warning: result.warning,
+          bases: knowledge.list(),
+          stats: knowledge.stats(),
+        });
+      }
+      if (method === 'DELETE' && extra) {
+        knowledge.removeFile(id, extra);
+        return json(res, 200, { ok: true, bases: knowledge.list(), stats: knowledge.stats() });
+      }
+    }
+
+    if (action === 'search' && method === 'POST') {
+      const body = await readJson(req);
+      const hits = knowledge.search(String(body.query ?? ''), {
+        limit: Number(body.limit) || 5,
+        maxChars: 2000,
+      });
+      return json(res, 200, { ok: true, hits });
+    }
+  }
 
   if (resource === 'logs') {
     if (method === 'GET') {
@@ -310,6 +512,38 @@ async function handleApi(req, res, url) {
     const body = await readJson(req);
     const result = await testVision(paths, body);
     return json(res, 200, { ok: true, valid: result.ok, message: result.message, status: result.status });
+  }
+
+  if (resource === 'web' && method === 'POST' && id === 'test') {
+    const body = await readJson(req);
+    const saved = readStudioSettings(paths).web ?? {};
+    const web = new WebSearch({
+      config: {
+        enabled: true,
+        provider: body.provider || saved.provider || 'bing',
+        apiKey: body.apiKey || saved.apiKey || '',
+        baseUrl: body.baseUrl || saved.baseUrl || '',
+        maxResults: 3,
+        timeoutMs: 12000,
+      },
+      logger: console,
+    });
+    try {
+      const results = await web.search(String(body.query ?? '今天 新闻'), { limit: 3 });
+      return json(res, 200, {
+        ok: true,
+        valid: results.length > 0,
+        results,
+        message: results.length > 0 ? `拿到 ${results.length} 条结果` : '请求成功但没有结果',
+      });
+    } catch (error) {
+      return json(res, 200, {
+        ok: true,
+        valid: false,
+        results: [],
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   if (resource === 'credentials') {

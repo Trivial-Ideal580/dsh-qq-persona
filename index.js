@@ -17,6 +17,10 @@ import { startGateway } from './src/gateway.js';
 import { PersonaOverrides, PersonaStore } from './src/persona.js';
 import { MediaUnderstanding } from './src/media.js';
 import { ImageGenerator } from './src/imagegen.js';
+import { KnowledgeStore } from './src/knowledge.js';
+import { WebSearch } from './src/websearch.js';
+import { VoiceStore } from './src/voice.js';
+import { StickerStore } from './src/stickers.js';
 import { acquireInstanceLock } from './src/instance-lock.js';
 import { PeerSessions, SessionSalts } from './src/session.js';
 import { applySettings, readSettings } from './src/settings.js';
@@ -50,8 +54,22 @@ function readProfileCredentials() {
     if (!existsSync(file)) return null;
     const parsed = JSON.parse(readFileSync(file, 'utf8'));
     const credentials = parsed?.credentials ?? parsed;
-    if (credentials?.appId && credentials?.appSecret) {
-      return { appId: String(credentials.appId), appSecret: String(credentials.appSecret), file };
+    const accounts = Array.isArray(parsed?.accounts)
+      ? parsed.accounts
+          .map((item) => ({
+            name: String(item?.name ?? '').trim(),
+            appId: String(item?.appId ?? '').trim(),
+            appSecret: String(item?.appSecret ?? '').trim(),
+          }))
+          .filter((item) => item.appId && item.appSecret)
+      : [];
+    if (credentials?.appId || accounts.length > 0) {
+      return {
+        appId: String(credentials?.appId ?? ''),
+        appSecret: String(credentials?.appSecret ?? ''),
+        accounts,
+        file,
+      };
     }
   } catch {
     // 读不到就算了
@@ -85,15 +103,17 @@ export async function apply(ctx, config) {
 
   let appId = resolveEnv(config.appId, 'QQBOT_APPID');
   let appSecret = resolveEnv(config.appSecret, 'QQBOT_SECRET');
-  if (!appId || !appSecret) {
-    const fromProfile = readProfileCredentials();
-    if (fromProfile) {
-      appId = fromProfile.appId;
-      appSecret = fromProfile.appSecret;
-      logger.info(`使用 ${fromProfile.file} 里的凭据 appId=${appId}`);
+  const fromProfile = readProfileCredentials();
+  const profileAccounts = fromProfile?.accounts ?? [];
+  if (fromProfile) {
+    if (!appId || !appSecret) {
+      appId = appId || fromProfile.appId;
+      appSecret = appSecret || fromProfile.appSecret;
+      if (appId) logger.info(`使用 ${fromProfile.file} 里的凭据 appId=${appId}`);
     }
   }
-  if ((!appId || !appSecret) && config.autoQrSetup !== false) {
+  const hasConfigAccounts = Array.isArray(config.accounts) && config.accounts.length > 0;
+  if ((!appId || !appSecret) && !hasConfigAccounts && profileAccounts.length === 0 && config.autoQrSetup !== false) {
     const credentials = await tryQrSetup(logger);
     if (credentials) {
       appId = credentials.appId;
@@ -101,8 +121,10 @@ export async function apply(ctx, config) {
     }
   }
   if (!appId || !appSecret) {
-    logger.error('缺少 QQ 机器人凭据，插件未启动。');
-    return;
+    if (!hasConfigAccounts && profileAccounts.length === 0) {
+      logger.error('缺少 QQ 机器人凭据，插件未启动。');
+      return;
+    }
   }
 
   // 探针：确认能否读到宿主默认模型（headless profile 里没有 settings.yaml 时尤其重要）
@@ -126,7 +148,8 @@ export async function apply(ctx, config) {
     );
     return;
   }
-  process.once('exit', () => lock.release());  const overrides = new PersonaOverrides(join(stateDir, 'overrides.json'), logger);
+  process.once('exit', () => lock.release());
+  const overrides = new PersonaOverrides(join(stateDir, 'overrides.json'), logger);
   const salts = new SessionSalts(join(stateDir, 'sessions.json'), logger);
 
   // ── 人设：自带人设 → 自定义目录 → 工作台保存的人设（后者覆盖前者）──
@@ -153,9 +176,7 @@ export async function apply(ctx, config) {
     logger.info(`已应用工作台设置：${JSON.stringify(settings)}`);
   }
 
-  // ── 会话 / 策略 / 指令 ───────────────────────────────
-  const sessions = new PeerSessions({ ctx, config: effective, personas, overrides, logger, appId, salts });
-  const policy = new TriggerPolicy(effective, logger);
+  // ── 多模态 / 画图 ────────────────────────────────────
   const media = new MediaUnderstanding({ config: effective, logger });
   if (effective.vision?.enabled !== false && !media.apiKey()) {
     logger.info('图片识别：未配置视觉模型 apiKey，图片会以文字占位符交给模型');
@@ -170,23 +191,118 @@ export async function apply(ctx, config) {
   } else {
     logger.info(`画图：${imagegen.baseUrl()} / ${effective.imagegen.model}`);
   }
-  const commands = effective.commands.enabled
-    ? buildCommands({ config: effective, personas, sessions, overrides, imagegen, logger })
-    : [];
 
-  await startGateway({
-    ctx,
-    config: effective,
-    appId,
-    appSecret,
-    personas,
-    sessions,
-    policy,
-    media,
-    imagegen,
-    commands,
-    logger,
-  });
+  // ── 知识库 ───────────────────────────────────────────
+  const knowledge = new KnowledgeStore({ dir: join(stateDir, 'knowledge'), logger });
+  const kbStats = knowledge.stats();
+  if (kbStats.chunks > 0) {
+    logger.info(`知识库：${kbStats.bases} 个库 / ${kbStats.files} 个文件 / ${kbStats.chunks} 段`);
+  } else {
+    logger.info('知识库：还没有内容（在工作台「知识库」里新建并上传文件）');
+  }
+
+  // ── 联网搜索 ─────────────────────────────────────────
+  const web = new WebSearch({ config: effective.web ?? {}, logger });
+  if (effective.web?.enabled) {
+    logger.info(`联网：已开启（${web.provider()}${effective.web.auto === false ? '，仅 /search' : '，自动判断'}）`);
+  } else {
+    logger.info('联网：已关闭');
+  }
+
+  // ── 语音包 / 表情包 ──────────────────────────────────
+  const voiceStore = new VoiceStore({ dir: join(stateDir, 'voices'), logger });
+  const stickerStore = new StickerStore({ dir: join(stateDir, 'stickers'), logger });
+  logger.info(
+    `语音包：${voiceStore.count()} 条${voiceStore.count() === 0 ? '（在工作台「语音包」上传 mp3/wav）' : ''}`,
+  );
+  logger.info(
+    `表情包：${stickerStore.count()} 张${stickerStore.count() === 0 ? '（群里发图会自动收藏）' : ''}`,
+  );
+  if (
+    effective.stickers?.enabled !== false &&
+    effective.vision?.enabled !== false &&
+    !media.apiKey()
+  ) {
+    logger.warn('表情包：未配置视觉模型，自动收藏的图片没有标签，只能随机发送');
+  }
+
+  // ── 多机器人账号（最多 3 个）──────────────────────────
+  const accountMap = new Map();
+  const addAccount = (item, fallbackName) => {
+    const id = String(item?.appId ?? '').trim();
+    const secret = String(item?.appSecret ?? '').trim();
+    if (!id || !secret || accountMap.has(id)) return;
+    accountMap.set(id, {
+      appId: id,
+      appSecret: secret,
+      name: String(item?.name ?? '').trim() || fallbackName,
+    });
+  };
+  addAccount({ appId, appSecret, name: '主账号' }, '主账号');
+  for (const item of effective.accounts ?? []) {
+    addAccount(item, `机器人 ${accountMap.size + 1}`);
+  }
+  for (const item of profileAccounts ?? []) {
+    addAccount(item, `机器人 ${accountMap.size + 1}`);
+  }
+  const accountList = [...accountMap.values()].slice(0, 3);
+  if (accountList.length === 0) {
+    logger.error('没有可用的机器人账号，插件未启动。');
+    return;
+  }
+  if (accountMap.size > 3) {
+    logger.warn(`配置了 ${accountMap.size} 个机器人账号，只启动前 3 个`);
+  }
+  logger.info(`多机器人：启动 ${accountList.length} 个账号（最多 3 个）`);
+
+  for (const [index, account] of accountList.entries()) {
+    logger.info(
+      `[机器人 ${index + 1}/${accountList.length}] ${account.name} appId=${account.appId}`,
+    );
+
+    const sessions = new PeerSessions({
+      ctx,
+      config: effective,
+      personas,
+      overrides,
+      logger,
+      appId: account.appId,
+      salts,
+      assetCounts: () => ({ voices: voiceStore.count(), stickers: stickerStore.count() }),
+    });
+    const policy = new TriggerPolicy(effective, logger);
+    const commands = effective.commands.enabled
+      ? buildCommands({
+          config: effective,
+          personas,
+          sessions,
+          overrides,
+          imagegen,
+          knowledge,
+          web,
+          stickerStore,
+          logger,
+        })
+      : [];
+
+    await startGateway({
+      ctx,
+      config: effective,
+      appId: account.appId,
+      appSecret: account.appSecret,
+      personas,
+      sessions,
+      policy,
+      media,
+      imagegen,
+      knowledge,
+      web,
+      voiceStore,
+      stickerStore,
+      commands,
+      logger,
+    });
+  }
 
   logger.info('插件已挂载。指令：/persona、/reset、/status');
 

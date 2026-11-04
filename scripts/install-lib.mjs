@@ -4,10 +4,12 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const PACKAGE_NAME = 'dsh-qq-persona';
+const VOICE_DEPS = ['silk-wasm', 'mpg123-decoder'];
 export const OFFICIAL_BOT = '@tencent-connect/dsh-qqbot';
 export const COPY_ENTRIES = ['index.js', 'src', 'personas', 'cordis.patch.yml', 'package.json', 'README.md'];
 
@@ -39,6 +41,24 @@ export function installPlugin({ profile = 'qqbot', dshHome, keepOfficial = false
   }
 
   mkdirSync(targetDir, { recursive: true });
+
+  // 语音包需要 WASM 编码器；第一次装时补上（失败不影响插件主体）
+  const modulesDir = join(profileDir, 'node_modules');
+  const missing = VOICE_DEPS.filter((name) => !existsSync(join(modulesDir, name)));
+  if (missing.length > 0) {
+    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    logger?.info?.(`补装语音依赖：${missing.join(', ')}`);
+    const result = spawnSync(
+      npm,
+      ['install', '--prefix', profileDir, '--no-save', '--no-audit', '--no-fund', ...missing],
+      { stdio: 'ignore', timeout: 180_000, windowsHide: true, shell: process.platform === 'win32' },
+    );
+    if (result.status !== 0) {
+      logger?.warn?.('语音依赖安装失败，语音包功能会降级（mp3 仍可尝试直接上传）');
+    }
+    // npm install 可能把插件当 extraneous 删掉，后面会重新拷贝
+  }
+
   for (const entry of COPY_ENTRIES) {
     const source = join(ROOT, entry);
     if (!existsSync(source)) continue;

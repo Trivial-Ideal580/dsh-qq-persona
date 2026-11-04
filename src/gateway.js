@@ -18,6 +18,9 @@ import {
 import { resolveReplyStyle } from './persona.js';
 import { formatHistoryBlock, GroupHistory, summarizeForHistory } from './history.js';
 import { extractImageRequests } from './imagegen.js';
+import { extractAssetRequests } from './markers.js';
+import { kindOf } from './media.js';
+import { shouldSearch } from './websearch.js';
 import { renderReply, typingDelayMs } from './style.js';
 import { errorText, randomBetween, sleep } from './util.js';
 
@@ -49,6 +52,49 @@ export async function buildBody(msg, mCtx, media, recent = []) {
   return parts.filter(Boolean).join('\n');
 }
 
+/**
+ * 把知识库检索结果拼到用户消息前面；任何异常都退回原消息，不影响聊天。
+ * 单独导出，方便测试。
+ */
+export function withKnowledge(body, text, { knowledge, persona, config, logger } = {}) {
+  if (!knowledge || config?.knowledge?.enabled === false) return body;
+  try {
+    const hits = knowledge.search(text, {
+      ids: persona?.knowledge,
+      limit: Number(config?.knowledge?.topK) || 4,
+      maxChars: Number(config?.knowledge?.maxChars) || 1200,
+    });
+    const block = knowledge.buildContextBlock(hits);
+    if (!block) return body;
+    logger?.info?.(`知识库命中 ${hits.length} 段（${hits.map((hit) => hit.file).join('、')}）`);
+    return `${block}\n\n${body}`;
+  } catch (error) {
+    logger?.warn?.(`知识库检索失败：${errorText(error)}`);
+    return body;
+  }
+}
+
+/**
+ * 需要实时信息时联网搜索，把结果拼到消息最前面。
+ * 关闭、判断不需要、搜索失败时都原样返回，绝不影响聊天。
+ */
+export async function withWeb(body, text, { web, config, logger } = {}) {
+  if (!web || !web.enabled() || !shouldSearch(text, config?.web)) return body;
+  try {
+    const results = await web.search(text, { limit: config?.web?.maxResults });
+    const block = web.buildBlock(results, { query: text });
+    if (!block) {
+      logger?.info?.(`联网搜索：没有结果（${web.provider()}）`);
+      return body;
+    }
+    logger?.info?.(`联网搜索：${results.length} 条结果（${web.provider()}）`);
+    return `${block}\n\n${body}`;
+  } catch (error) {
+    logger?.warn?.(`联网搜索失败：${errorText(error)}`);
+    return body;
+  }
+}
+
 export async function startGateway({
   ctx,
   config,
@@ -59,6 +105,10 @@ export async function startGateway({
   policy,
   media,
   imagegen,
+  knowledge,
+  web,
+  voiceStore,
+  stickerStore,
   commands,
   logger,
 }) {
@@ -144,6 +194,33 @@ export async function startGateway({
     const peerKey = `${scope}:${peerId}`;
     const wasMentioned = mCtx.state?.mention?.wasMentioned ?? false;
 
+    // 群里没 @ 它的图片也先识别：描述会进群聊上下文，也会进表情包库。
+    let imageLines = [];
+    const imageAttachments = (msg.attachments ?? []).filter((item) => kindOf(item) === 'image');
+    if (
+      scope === 'group' &&
+      imageAttachments.length > 0 &&
+      config.vision?.readGroupImages !== false
+    ) {
+      try {
+        imageLines = await media.describe(imageAttachments);
+      } catch (error) {
+        logger.debug(`群图片预识别失败：${errorText(error)}`);
+      }
+      if (
+        stickerStore &&
+        config.stickers?.enabled !== false &&
+        config.stickers?.autoCollect !== false
+      ) {
+        stickerStore
+          .collectFromMessage(msg, { tags: imageLines.join(' ') })
+          .then((added) => {
+            if (added > 0) logger.info(`表情包：收藏 ${added} 张（当前 ${stickerStore.count()} 张）`);
+          })
+          .catch((error) => logger.debug(`收藏表情包失败：${errorText(error)}`));
+      }
+    }
+
     // 每个群第一次见到某类事件时提示一次：全量模式 vs 仅 @ 模式
     if (scope === 'group') {
       const eventType = String(msg.rawEventType ?? 'unknown');
@@ -165,7 +242,7 @@ export async function startGateway({
     if (!decision.reply) {
       // 不接话也照样记下来：等下次接话时，模型能看到这段群聊
       if (scope === 'group') {
-        const summary = summarizeForHistory(msg);
+        const summary = [summarizeForHistory(msg), ...imageLines].filter(Boolean).join(' ');
         if (summary) {
           history.append(peerKey, { name: msg.senderName, text: summary, messageId: msg.messageId });
         }
@@ -193,7 +270,11 @@ export async function startGateway({
     if (!record.replyMode) {
       record.replyMode = config.groupReplyMode === 'passive' ? 'passive' : 'active';
     }
-    sessions.deliver(record, await buildBody(msg, mCtx, media, recent));
+
+    let body = await buildBody(msg, mCtx, media, recent);
+    body = withKnowledge(body, text, { knowledge, persona, config, logger });
+    body = await withWeb(body, text, { web, config, logger });
+    sessions.deliver(record, body);
   }
 
   // ── 出站 ──────────────────────────────────────────────
@@ -274,9 +355,38 @@ export async function startGateway({
     return bot.sendImage(record.replyTarget, source);
   }
 
+  async function sendVoiceSafe(record, localPath) {
+    const source = { localPath };
+    if (record.scope === 'group' && record.replyMode === 'active') {
+      try {
+        return await bot.sendVoice({ scope: 'group', targetId: record.replyTarget.targetId }, source);
+      } catch (error) {
+        if (!activeBlocked(error)) throw error;
+        record.replyMode = 'passive';
+        logger.warn('主动语音被拒，改为引用回复');
+      }
+    }
+    return bot.sendVoice(record.replyTarget, source);
+  }
+
+  async function sendStickerSafe(record, localPath) {
+    const source = { localPath };
+    if (record.scope === 'group' && record.replyMode === 'active') {
+      try {
+        return await bot.sendImage({ scope: 'group', targetId: record.replyTarget.targetId }, source);
+      } catch (error) {
+        if (!activeBlocked(error)) throw error;
+        record.replyMode = 'passive';
+        logger.warn('主动表情包被拒，改为引用回复');
+      }
+    }
+    return bot.sendImage(record.replyTarget, source);
+  }
+
   async function deliver(record, rawText) {
     const style = resolveReplyStyle(record.persona, config);
-    const { text, prompts } = extractImageRequests(rawText);
+    const assets = extractAssetRequests(rawText);
+    const { text, prompts } = extractImageRequests(assets.text);
     const bubbles = renderReply(text, style);
 
     if (bubbles.length > 0) logger.debug(`发送 ${bubbles.length} 条 → ${record.key}`);
@@ -286,6 +396,42 @@ export async function startGateway({
       if (delay > 0) await sleep(delay);
       await sendTextSafe(record, bubble);
       if (index < bubbles.length - 1) await sleep(randomBetween(180, 520));
+    }
+
+    // 语音包：模型用 [[VOICE: 关键词]] 发起
+    if (assets.voice.length > 0 && voiceStore && config.voice?.enabled !== false) {
+      const voiceLimit = Math.max(1, Number(config.voice?.maxPerTurn) || 1);
+      for (const tag of assets.voice.slice(0, voiceLimit)) {
+        const item = voiceStore.pick(tag);
+        if (!item) {
+          logger.info('模型想发语音，但语音包是空的');
+          break;
+        }
+        try {
+          await sendVoiceSafe(record, voiceStore.pathOf(item));
+          logger.info(`已发语音：${item.name}（关键词：${tag}）`);
+        } catch (error) {
+          logger.warn(`语音发送失败：${errorText(error)}`);
+        }
+      }
+    }
+
+    // 表情包：模型用 [[STICKER: 关键词]] 发起
+    if (assets.stickers.length > 0 && stickerStore && config.stickers?.enabled !== false) {
+      const stickerLimit = Math.max(1, Number(config.stickers?.maxPerTurn) || 1);
+      for (const tag of assets.stickers.slice(0, stickerLimit)) {
+        const item = stickerStore.pick(tag);
+        if (!item) {
+          logger.info(`模型想发表情包，但没有匹配「${tag}」的图（库内 ${stickerStore.count()} 张）`);
+          break;
+        }
+        try {
+          await sendStickerSafe(record, stickerStore.pathOf(item));
+          logger.info(`已发表情包 #${item.id}（关键词：${tag}）`);
+        } catch (error) {
+          logger.warn(`表情包发送失败：${errorText(error)}`);
+        }
+      }
     }
 
     // 画图：模型用 [[IMAGE: ...]] 发起，最多每轮 maxPerTurn 张

@@ -17,6 +17,10 @@ export function readStudioSettings(paths) {
     vision: { ...DEFAULT_RUNTIME_SETTINGS.vision, ...(saved.vision ?? {}) },
     media: { ...DEFAULT_RUNTIME_SETTINGS.media, ...(saved.media ?? {}) },
     imagegen: { ...DEFAULT_RUNTIME_SETTINGS.imagegen, ...(saved.imagegen ?? {}) },
+    knowledge: { ...DEFAULT_RUNTIME_SETTINGS.knowledge, ...(saved.knowledge ?? {}) },
+    web: { ...DEFAULT_RUNTIME_SETTINGS.web, ...(saved.web ?? {}) },
+    voice: { ...DEFAULT_RUNTIME_SETTINGS.voice, ...(saved.voice ?? {}) },
+    stickers: { ...DEFAULT_RUNTIME_SETTINGS.stickers, ...(saved.stickers ?? {}) },
   };
 }
 
@@ -30,6 +34,10 @@ export function saveStudioSettings(paths, input) {
     ...(input.vision ? { vision: { ...(current.vision ?? {}), ...input.vision } } : {}),
     ...(input.media ? { media: { ...(current.media ?? {}), ...input.media } } : {}),
     ...(input.imagegen ? { imagegen: { ...(current.imagegen ?? {}), ...input.imagegen } } : {}),
+    ...(input.knowledge ? { knowledge: { ...(current.knowledge ?? {}), ...input.knowledge } } : {}),
+    ...(input.web ? { web: { ...(current.web ?? {}), ...input.web } } : {}),
+    ...(input.voice ? { voice: { ...(current.voice ?? {}), ...input.voice } } : {}),
+    ...(input.stickers ? { stickers: { ...(current.stickers ?? {}), ...input.stickers } } : {}),
   };
   writeSettings(paths.settingsFile, next);
   return next;
@@ -37,20 +45,27 @@ export function saveStudioSettings(paths, input) {
 
 export function readCredentials(paths) {
   try {
-    if (!existsSync(paths.configFile)) return { appId: '', hasSecret: false, source: 'none' };
+    if (!existsSync(paths.configFile)) return { appId: '', hasSecret: false, accounts: [], source: 'none' };
     const parsed = JSON.parse(readFileSync(paths.configFile, 'utf8'));
     const credentials = parsed?.credentials ?? {};
     return {
       appId: String(credentials.appId ?? parsed.appId ?? ''),
       hasSecret: Boolean(credentials.appSecret ?? parsed.appSecret),
+      accounts: Array.isArray(parsed.accounts)
+        ? parsed.accounts.map((item) => ({
+            name: String(item?.name ?? ''),
+            appId: String(item?.appId ?? ''),
+            hasSecret: Boolean(item?.appSecret),
+          }))
+        : [],
       source: 'config.json',
     };
   } catch {
-    return { appId: '', hasSecret: false, source: 'unreadable' };
+    return { appId: '', hasSecret: false, accounts: [], source: 'unreadable' };
   }
 }
 
-export function saveCredentials(paths, { appId, appSecret } = {}) {
+export function saveCredentials(paths, { appId, appSecret, accounts } = {}) {
   let parsed = {};
   try {
     if (existsSync(paths.configFile)) parsed = JSON.parse(readFileSync(paths.configFile, 'utf8'));
@@ -59,10 +74,39 @@ export function saveCredentials(paths, { appId, appSecret } = {}) {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) parsed = {};
   parsed.credentials ??= {};
-  if (appId !== undefined) parsed.credentials.appId = String(appId).trim();
+  if (appId !== undefined && String(appId).trim() !== '') {
+    parsed.credentials.appId = String(appId).trim();
+  }
   if (appSecret !== undefined && String(appSecret).trim() !== '') {
     parsed.credentials.appSecret = String(appSecret).trim();
   }
+
+  if (Array.isArray(accounts)) {
+    const current = Array.isArray(parsed.accounts) ? parsed.accounts : [];
+    const primaryId = String(parsed.credentials.appId ?? '').trim();
+    const seen = new Set([primaryId]);
+    parsed.accounts = accounts
+      .filter((item) => item && String(item.appId ?? '').trim())
+      .map((item) => {
+        const id = String(item.appId).trim();
+        const secret =
+          String(item.appSecret ?? '').trim() ||
+          String(current.find((entry) => String(entry?.appId ?? '').trim() === id)?.appSecret ?? '').trim();
+        return {
+          name: String(item.name ?? '').trim(),
+          appId: id,
+          appSecret: secret,
+        };
+      })
+      .filter((item) => {
+        if (!item.appSecret || seen.has(item.appId)) return false;
+        seen.add(item.appId);
+        return true;
+      })
+      .slice(0, 2);
+    if (parsed.accounts.length === 0) delete parsed.accounts;
+  }
+
   writeFileSync(paths.configFile, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
   return readCredentials(paths);
 }
@@ -88,6 +132,7 @@ export function validateApiKeys(input) {
   for (const [key, label] of [
     ['vision', '视觉模型'],
     ['imagegen', '画图'],
+    ['web', '联网搜索'],
   ]) {
     const value = input?.[key]?.apiKey;
     if (value && looksLikeUrl(value)) {

@@ -34,6 +34,7 @@ export const DEFAULT_RUNTIME_SETTINGS = {
     apiKey: '',
     model: 'gpt-4o-mini',
     maxChars: 300,
+    readGroupImages: true,
   },
   media: {
     readTextFiles: true,
@@ -45,6 +46,30 @@ export const DEFAULT_RUNTIME_SETTINGS = {
     apiKey: '',
     model: 'gpt-image-1',
     size: '1024x1024',
+  },
+  knowledge: {
+    enabled: true,
+    topK: 4,
+    maxChars: 1200,
+  },
+  voice: {
+    enabled: true,
+    maxPerTurn: 1,
+  },
+  stickers: {
+    enabled: true,
+    autoCollect: true,
+    maxPerTurn: 1,
+  },
+  web: {
+    enabled: false,
+    auto: true,
+    provider: 'bing',
+    apiKey: '',
+    baseUrl: '',
+    maxResults: 3,
+    timeoutMs: 12000,
+    cacheTtlSec: 600,
   },
 };
 
@@ -68,7 +93,7 @@ export function applySettings(config, settings = {}) {
   if (!settings || typeof settings !== 'object') return config;
   const merged = { ...config };
   if (settings.personaId) merged.personaId = settings.personaId;
-  for (const key of ['trigger', 'style', 'access', 'vision', 'media', 'imagegen']) {
+  for (const key of ['trigger', 'style', 'access', 'vision', 'media', 'imagegen', 'knowledge', 'web', 'voice', 'stickers']) {
     if (settings[key] && typeof settings[key] === 'object') {
       merged[key] = { ...(config[key] ?? {}), ...settings[key] };
     }

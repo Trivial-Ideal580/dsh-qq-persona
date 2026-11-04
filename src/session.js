@@ -68,12 +68,13 @@ export class SessionSalts {
 }
 
 export class PeerSessions {
-  constructor({ ctx, config, personas, overrides, logger, appId, salts }) {
+  constructor({ ctx, config, personas, overrides, logger, appId, salts, assetCounts }) {
     this.ctx = ctx;
     this.config = config;
     this.personas = personas;
     this.overrides = overrides;
     this.salts = salts;
+    this.assetCounts = assetCounts;
     this.logger = logger;
     this.appId = appId ?? config.appId;
     this.agents = ctx.agents;
@@ -140,10 +141,16 @@ export class PeerSessions {
       this.config.imagegen?.enabled !== false &&
         String(this.config.imagegen?.apiKey || process.env.IMAGE_API_KEY || '').trim(),
     );
+    const counts = this.assetCounts?.() ?? {};
     const prompt = buildSystemPrompt(persona, {
       ...scene,
       replyStyle,
-      features: { image: imageEnabled },
+      features: {
+        image: imageEnabled,
+        web: Boolean(this.config.web?.enabled),
+        voice: this.config.voice?.enabled !== false && Number(counts.voices) > 0,
+        sticker: this.config.stickers?.enabled !== false && Number(counts.stickers) > 0,
+      },
     });
     const toolsEnabled = this.config.toolsEnabled === true;
     const logger = this.logger;

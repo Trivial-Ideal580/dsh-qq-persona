@@ -99,6 +99,7 @@ export function normalizePersona(raw, sourceName = '') {
     personality: asArray(raw.personality),
     personalityDetail: asText(raw.personalityDetail),
     taboos: asArray(raw.taboos),
+    knowledge: asArray(raw.knowledge),
     examples: normalizeExamples(raw.examples),
     style: {
       tone: asText(style.tone) || PERSONA_DEFAULTS.style.tone,
