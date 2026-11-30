@@ -39,10 +39,18 @@ const state = {
 };
 
 // ── 基础工具 ─────────────────────────────────────────
+// 工作台每次启动都会生成新的访问令牌，页面从注入的 meta 里读；
+// 没有它 /api/ 一律 401，别的网页也就没法借用这个端口。
+const STUDIO_TOKEN = document.querySelector('meta[name="dsh-token"]')?.getAttribute('content') ?? '';
+
 async function api(path, options = {}) {
   const response = await fetch(path, {
-    headers: { 'content-type': 'application/json' },
     ...options,
+    headers: {
+      'content-type': 'application/json',
+      ...(STUDIO_TOKEN ? { 'x-dsh-token': STUDIO_TOKEN } : {}),
+      ...(options.headers ?? {}),
+    },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   let payload;
@@ -50,6 +58,9 @@ async function api(path, options = {}) {
     payload = await response.json();
   } catch {
     payload = { ok: false, error: `HTTP ${response.status}` };
+  }
+  if (response.status === 401) {
+    throw new Error('访问令牌已失效：工作台可能重启过，刷新一下页面即可。');
   }
   if (!response.ok || payload.ok === false) {
     throw new Error(payload.error || `HTTP ${response.status}`);

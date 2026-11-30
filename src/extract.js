@@ -32,6 +32,11 @@ function looksBinary(text) {
 
 // ── zip（docx / odt / pptx / xlsx / epub）────────────────
 
+// 压缩包上限：几十 KB 的 docx 能解出几 GB，不设限就是给自己做一个 OOM。
+const MAX_ENTRIES = 512;
+const MAX_ENTRY_BYTES = 32 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+
 /** 读中央目录，返回条目表。 */
 function collectZipEntries(buffer) {
   let eocd = -1;
@@ -44,18 +49,26 @@ function collectZipEntries(buffer) {
   if (eocd < 0) throw new Error('不是有效的 zip 文件');
 
   const count = buffer.readUInt16LE(eocd + 10);
+  if (count > MAX_ENTRIES) throw new Error(`压缩包条目过多（${count} > ${MAX_ENTRIES}），已拒绝解压`);
   let offset = buffer.readUInt32LE(eocd + 16);
   const entries = [];
+  let totalUncompressed = 0;
 
   for (let index = 0; index < count; index += 1) {
     if (buffer.readUInt32LE(offset) !== 0x02014b50) break;
     const method = buffer.readUInt16LE(offset + 10);
     const compressedSize = buffer.readUInt32LE(offset + 20);
+    const uncompressedSize = buffer.readUInt32LE(offset + 24);
     const nameLength = buffer.readUInt16LE(offset + 28);
     const extraLength = buffer.readUInt16LE(offset + 30);
     const commentLength = buffer.readUInt16LE(offset + 32);
     const localOffset = buffer.readUInt32LE(offset + 42);
     const name = buffer.toString('utf8', offset + 46, offset + 46 + nameLength);
+
+    totalUncompressed += uncompressedSize;
+    if (uncompressedSize > MAX_ENTRY_BYTES || totalUncompressed > MAX_TOTAL_BYTES) {
+      throw new Error('压缩包解压后体积过大，已拒绝解压');
+    }
 
     if (buffer.readUInt32LE(localOffset) !== 0x04034b50) throw new Error('zip 本地头损坏');
     const localNameLength = buffer.readUInt16LE(localOffset + 26);
@@ -71,7 +84,7 @@ function collectZipEntries(buffer) {
 function inflateEntry(buffer, entry) {
   const data = buffer.subarray(entry.dataStart, entry.dataStart + entry.compressedSize);
   if (entry.method === 0) return Buffer.from(data);
-  if (entry.method === 8) return inflateRawSync(data);
+  if (entry.method === 8) return inflateRawSync(data, { maxOutputLength: MAX_ENTRY_BYTES });
   throw new Error(`不支持的 zip 压缩方式：${entry.method}`);
 }
 

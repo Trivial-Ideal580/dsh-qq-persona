@@ -16,6 +16,7 @@ import {
   typingIndicator,
 } from '@tencent-connect/qqbot-nodejs';
 import { resolveReplyStyle } from './persona.js';
+import { RecentKeys } from './dedupe.js';
 import { formatHistoryBlock, GroupHistory, summarizeForHistory } from './history.js';
 import { extractImageRequests } from './imagegen.js';
 import { extractAssetRequests } from './markers.js';
@@ -128,6 +129,8 @@ export async function startGateway({
   });
   /** 每个群各自记录“见过哪种事件”，用来告诉用户平台当前给的是全量还是仅 @ */
   const seenEventTypes = new Set();
+  /** 平台重连后可能重推同一条事件：按 messageId 去重，避免重复回复 */
+  const seenMessages = new RecentKeys({ ttlMs: 10 * 60_000, max: 2000 });
 
   const access = config.access ?? {};
   const c2cMode = access.c2cMode ?? 'open';
@@ -182,6 +185,11 @@ export async function startGateway({
 
   async function handleInbound(mCtx) {
     const msg = mCtx.message;
+    // 同一条消息第二次到达（平台重推 / 断线重连）直接丢掉，否则会重复回复。
+    if (!seenMessages.add(msg.messageId)) {
+      logger.debug(`重复事件已忽略 messageId=${msg.messageId}`);
+      return;
+    }
     const scope = msg.kind === 'group' ? 'group' : 'c2c';
     const peerId = scope === 'group' ? msg.groupOpenid ?? msg.senderId : msg.senderId;
     if (!peerId) return;

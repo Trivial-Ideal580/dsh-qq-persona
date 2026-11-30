@@ -16,6 +16,12 @@ const PROFILE = 'qqbot-smoke';
 const PROFILE_DIR = join(HOME, 'profiles', PROFILE);
 const PORT = 7799;
 const BASE = `http://127.0.0.1:${PORT}`;
+const TOKEN_FILE = join(HOME, 'qq-persona', 'studio.token');
+
+/** 工作台每次启动生成新令牌，脚本从 0600 文件里读。 */
+function studioToken() {
+  return readFileSync(TOKEN_FILE, 'utf8').trim();
+}
 
 function prepareFixture() {
   rmSync(HOME, { recursive: true, force: true });
@@ -43,8 +49,10 @@ async function waitForServer(timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const response = await fetch(`${BASE}/api/state`);
+      if (!existsSync(TOKEN_FILE)) throw new Error('令牌还没生成');
+      const response = await fetch(`${BASE}/api/state`, { headers: { 'x-dsh-token': studioToken() } });
       if (response.ok) return await response.json();
+      // 401 说明令牌文件和服务不是同一轮，等一下重读
     } catch {
       // 还没起来
     }
@@ -55,8 +63,12 @@ async function waitForServer(timeoutMs = 20000) {
 
 async function api(path, options = {}) {
   const response = await fetch(`${BASE}${path}`, {
-    headers: { 'content-type': 'application/json' },
     ...options,
+    headers: {
+      'content-type': 'application/json',
+      'x-dsh-token': studioToken(),
+      ...(options.headers ?? {}),
+    },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const payload = await response.json();
@@ -91,9 +103,24 @@ try {
   const page = await fetch(`${BASE}/`);
   const html = await page.text();
   assert.match(html, /QQ 人设工作台/);
+  assert.match(html, /<meta name="dsh-token"/, '首页应注入访问令牌');
   const css = await fetch(`${BASE}/style.css`);
   assert.equal(css.status, 200);
   check('静态页面可访问');
+
+  // 安全回归：没有令牌、Host 不是回环、写请求不是 JSON，都必须被拒。
+  const noToken = await fetch(`${BASE}/api/state`);
+  assert.equal(noToken.status, 401, '缺少令牌应返回 401');
+  const goodToken = studioToken();
+  const stillNo = await fetch(`${BASE}/api/state`, { headers: { 'x-dsh-token': 'wrong' } });
+  assert.equal(stillNo.status, 401);
+  const formPost = await fetch(`${BASE}/api/personas`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-dsh-token': goodToken },
+    body: 'name=x',
+  });
+  assert.equal(formPost.status, 415, '非 JSON 写请求应被拒');
+  check('未授权请求被拒绝（401 / 415）');
 
   const detail = await api('/api/personas/linfi');
   assert.equal(detail.persona.name, '林绯');

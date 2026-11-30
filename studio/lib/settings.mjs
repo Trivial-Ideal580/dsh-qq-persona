@@ -107,7 +107,8 @@ export function saveCredentials(paths, { appId, appSecret, accounts } = {}) {
     if (parsed.accounts.length === 0) delete parsed.accounts;
   }
 
-  writeFileSync(paths.configFile, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+  // config.json 里有 AppSecret：只给当前用户读写。
+  writeFileSync(paths.configFile, `${JSON.stringify(parsed, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
   return readCredentials(paths);
 }
 
@@ -151,9 +152,20 @@ export function validateApiKeys(input) {
  */
 export async function testVision(paths, { baseUrl, model, apiKey } = {}, { fetchImpl } = {}) {
   const saved = readStudioSettings(paths).vision ?? {};
-  const base = String(baseUrl || saved.baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const savedBase = String(saved.baseUrl ?? '').replace(/\/+$/, '');
+  const requestedBase = String(baseUrl ?? '').replace(/\/+$/, '');
+  const base = String(requestedBase || savedBase || 'https://api.openai.com/v1').replace(/\/+$/, '');
   const name = String(model || saved.model || 'gpt-4o-mini').trim();
-  const key = String(apiKey || saved.apiKey || process.env.VISION_API_KEY || '').trim();
+  // 已保存的 Key 只能发往已保存的地址。
+  // 否则「测试连接」就成了一个任意 URL 的取 Key 接口：攻击者页面改个 baseUrl 就能把 Key 骗走。
+  const sameAsSaved = !requestedBase || requestedBase === savedBase;
+  const savedKey = String(saved.apiKey ?? '').trim();
+  const key = String(
+    apiKey || (sameAsSaved ? savedKey || process.env.VISION_API_KEY || '' : ''),
+  ).trim();
+  if (!key && !sameAsSaved) {
+    return { ok: false, message: '测试新地址时请同时填写 Key：已保存的 Key 只会发往已保存的地址。' };
+  }
 
   if (!key) return { ok: false, message: '没有填视觉模型 API Key' };
   if (looksLikeUrl(key)) {

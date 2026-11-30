@@ -85,7 +85,8 @@ export function readSettings(file) {
 
 export function writeSettings(file, settings) {
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+  // settings.json 里有 API Key：只给当前用户读写（Windows 上 mode 基本无效，POSIX 上有效）。
+  writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
 }
 
 /** 把运行时设置叠加到 cordis 配置上（只覆盖出现过的键）。 */

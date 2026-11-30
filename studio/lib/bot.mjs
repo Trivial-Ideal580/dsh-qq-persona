@@ -7,6 +7,7 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, truncateSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { redactText } from '../../src/redact.js';
 
 const ONLINE_MARKERS = ['机器人已上线', 'Bot ready', 'bot ready'];
 const ERROR_MARKERS = [
@@ -75,7 +76,7 @@ export class BotProcess {
   appendStudioLine(text) {
     try {
       this.ensureLogDir();
-      appendFileSync(this.logFile, `[工作台 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] ${text}\n`, 'utf8');
+      appendFileSync(this.logFile, `[工作台 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] ${redactText(text)}\n`, 'utf8');
     } catch {
       // 日志写不了就算了
     }
@@ -190,7 +191,8 @@ export class BotProcess {
     if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
     let from = Number.isInteger(cursor) && cursor >= 0 ? cursor : 0;
     if (from > lines.length) from = 0;
-    return { cursor: lines.length, lines: lines.slice(from) };
+    // 日志来自外部进程，可能夹带 Key（例如调试输出整个配置）：出口处再擦一遍。
+    return { cursor: lines.length, lines: lines.slice(from).map((line) => redactText(line)) };
   }
 
   /** 根据日志判断上线 / 失败 / 卡住。 */

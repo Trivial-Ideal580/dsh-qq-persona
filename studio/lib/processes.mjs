@@ -50,6 +50,7 @@ export function buildCleanupScript(profile, keepPid = 0) {
   return `$ErrorActionPreference = 'SilentlyContinue'
 $profile = ${profileLiteral}
 $keep = ${keep}
+$currentSession = (Get-Process -Id $PID).SessionId
 $all = Get-CimInstance Win32_Process
 $byId = @{}
 foreach ($proc in $all) { $byId[[int]$proc.ProcessId] = $proc }
@@ -65,6 +66,8 @@ function Test-Kept($proc) {
 }
 $killed = @()
 foreach ($proc in $all) {
+  # 只看本登录会话：其它用户的同名 profile 不归这个工作台管
+  if ([int]$proc.SessionId -ne [int]$currentSession) { continue }
   $cmd = [string]$proc.CommandLine
   if ($cmd -notmatch 'dsh-desktop-host[\\\\/]lib[\\\\/]cli\\.js') { continue }
   if ($cmd -notmatch ('--profile\\s+' + [regex]::Escape($profile) + '(\\s|$)')) { continue }

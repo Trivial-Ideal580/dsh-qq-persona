@@ -15,12 +15,16 @@ export function buildCommands({ config, personas, sessions, overrides, imagegen,
   };
 
   const isAdmin = (mCtx) => {
-    if (mCtx.message.kind !== 'group') return true;
+    const sender = mCtx.message.senderId;
+    const owners = config.commands.ownerIds ?? [];
+    // 配了号主名单就只认它：私聊里谁都能发消息，不能默认等于号主本人。
+    if (owners.length > 0) return owners.includes('*') || owners.includes(sender);
+    if (mCtx.message.kind !== 'group') return config.commands.privateAdmin !== false;
     const admins = config.commands.admins ?? [];
-    return admins.includes('*') || admins.includes(mCtx.message.senderId);
+    return admins.includes('*') || admins.includes(sender);
   };
 
-  const requireAdmin = (mCtx) => (isAdmin(mCtx) ? true : '群里只有管理员能改人设～');
+  const requireAdmin = (mCtx) => (isAdmin(mCtx) ? true : '只有管理员能执行这个指令（在工作台「设置 → 指令」里配置 ownerIds / admins）。');
 
   const listText = () =>
     personas

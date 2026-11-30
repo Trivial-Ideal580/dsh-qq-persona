@@ -115,8 +115,14 @@ export const ConfigSchema = Schema.object({
     admins: Schema.array(Schema.string())
       .default([])
       .description('允许在群里执行管理指令的用户 openid；留空则只有私聊能用'),
+    ownerIds: Schema.array(Schema.string())
+      .default([])
+      .description('号主本人的 openid 名单：填了就只认这份名单（私聊也生效），填 * 表示任何人'),
+    privateAdmin: Schema.boolean()
+      .default(true)
+      .description('没配 ownerIds 时，是否默认把私聊当成号主本人（关掉则私聊也不能执行管理指令）'),
   })
-    .default({ enabled: true, admins: [] })
+    .default({ enabled: true, admins: [], ownerIds: [], privateAdmin: true })
     .description('斜杠指令'),
 
   // ── 多模态 ──────────────────────────────────────────

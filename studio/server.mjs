@@ -21,6 +21,13 @@ import { PersonaService } from './lib/personas.mjs';
 import { findDsh, makePaths, profileSummary, PROJECT_ROOT } from './lib/paths.mjs';
 import { cleanupProfileProcesses } from './lib/processes.mjs';
 import {
+  SECURITY_HEADERS,
+  createStudioToken,
+  guardRequest,
+  injectToken,
+  writeTokenFile,
+} from './security.mjs';
+import {
   readCredentials,
   readStudioSettings,
   saveCredentials,
@@ -110,9 +117,16 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
+// 本次运行的访问令牌：页面通过注入的 meta 拿到，所有 /api/ 请求都要带。
+// 同时落一份 0600 的文件，供同用户的脚本（smoke / 自动化）读取。
+const TOKEN = createStudioToken();
+const TOKEN_FILE = join(paths.stateDir, 'studio.token');
+writeTokenFile(TOKEN_FILE, TOKEN);
+
 function json(res, status, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'content-length': Buffer.byteLength(body),
@@ -190,13 +204,17 @@ function serveStatic(req, res, pathname) {
   const name = pathname === '/' ? 'index.html' : pathname.slice(1);
   const file = normalize(join(PUBLIC_DIR, name));
   if (!file.startsWith(normalize(PUBLIC_DIR)) || !existsSync(file)) {
-    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.writeHead(404, { ...SECURITY_HEADERS, 'content-type': 'text/plain; charset=utf-8' });
     res.end('Not Found');
     return;
   }
-  const body = readFileSync(file);
+  let body = readFileSync(file);
+  const extension = extname(file).toLowerCase();
+  // 首页注入本次运行的 token；其余静态资源原样返回。
+  if (extension === '.html') body = Buffer.from(injectToken(body.toString('utf8'), TOKEN), 'utf8');
   res.writeHead(200, {
-    'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
+    ...SECURITY_HEADERS,
+    'content-type': MIME[extension] ?? 'application/octet-stream',
     'cache-control': 'no-store',
     'content-length': body.length,
   });
@@ -517,11 +535,25 @@ async function handleApi(req, res, url) {
   if (resource === 'web' && method === 'POST' && id === 'test') {
     const body = await readJson(req);
     const saved = readStudioSettings(paths).web ?? {};
+    const savedBase = String(saved.baseUrl ?? '').trim();
+    const requestedBase = String(body.baseUrl ?? '').trim();
+    const sameAsSaved = !requestedBase || requestedBase === savedBase;
+    const explicitKey = String(body.apiKey ?? '').trim();
+    // 同视觉接口：已保存的 Key 不允许跟着请求体里的 baseUrl 走到任意主机。
+    if (String(saved.apiKey ?? '').trim() && !sameAsSaved && !explicitKey) {
+      return json(res, 200, {
+        ok: true,
+        valid: false,
+        results: [],
+        message: '测试新地址时请同时填写 Key：已保存的 Key 只会发往已保存的地址。',
+      });
+    }
+    const apiKey = explicitKey || (sameAsSaved ? String(saved.apiKey ?? '').trim() : '');
     const web = new WebSearch({
       config: {
         enabled: true,
         provider: body.provider || saved.provider || 'bing',
-        apiKey: body.apiKey || saved.apiKey || '',
+        apiKey,
         baseUrl: body.baseUrl || saved.baseUrl || '',
         maxResults: 3,
         timeoutMs: 12000,
@@ -568,9 +600,21 @@ async function handleApi(req, res, url) {
   return json(res, 404, { ok: false, error: `没有这个接口：${method} ${url.pathname}` });
 }
 
+let activePort = 0;
+
 const server = createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
   if (url.pathname.startsWith('/api/')) {
+    const verdict = guardRequest({
+      method: req.method ?? 'GET',
+      headers: req.headers,
+      port: activePort,
+      token: TOKEN,
+    });
+    if (!verdict.ok) {
+      json(res, verdict.status, { ok: false, error: verdict.error });
+      return;
+    }
     handleApi(req, res, url).catch((error) => {
       logStudioError(req, url.pathname, error);
       json(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
@@ -606,6 +650,7 @@ async function listen(port, attempt = 0) {
 }
 
 const port = await listen(Number.isFinite(options.port) ? options.port : 7788);
+activePort = port;
 const url = `http://127.0.0.1:${port}`;
 
 console.log('');

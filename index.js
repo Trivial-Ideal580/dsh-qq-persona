@@ -22,6 +22,7 @@ import { WebSearch } from './src/websearch.js';
 import { VoiceStore } from './src/voice.js';
 import { StickerStore } from './src/stickers.js';
 import { acquireInstanceLock } from './src/instance-lock.js';
+import { redactSettings } from './src/redact.js';
 import { PeerSessions, SessionSalts } from './src/session.js';
 import { applySettings, readSettings } from './src/settings.js';
 import { TriggerPolicy } from './src/trigger.js';
@@ -173,7 +174,8 @@ export async function apply(ctx, config) {
   const settings = readSettings(join(stateDir, 'settings.json'));
   const effective = applySettings(config, settings);
   if (Object.keys(settings).length > 0) {
-    logger.info(`已应用工作台设置：${JSON.stringify(settings)}`);
+    // 这份日志会进 bot.log，再由工作台整段展示：只打印脱敏后的副本。
+    logger.info(`已应用工作台设置：${JSON.stringify(redactSettings(settings))}`);
   }
 
   // ── 多模态 / 画图 ────────────────────────────────────
